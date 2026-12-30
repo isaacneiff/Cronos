@@ -1,0 +1,363 @@
+{
+  "entities": {
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Preferências de reprodução e pulo automático de patrocínios do usuário.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do usuário proprietário."
+        },
+        "autoSkipEnabled": {
+          "type": "boolean",
+          "description": "Ativa ou desativa o pulo automático de trechos patrocinados."
+        },
+        "privacyEmbed": {
+          "type": "boolean",
+          "description": "Usa youtube-nocookie.com para reprodução com menos rastreamento."
+        },
+        "skipCategories": {
+          "type": "array",
+          "description": "Categorias do SponsorBlock que devem ser puladas automaticamente."
+        },
+        "playbackRate": {
+          "type": "number",
+          "description": "Velocidade padrão de reprodução."
+        },
+        "totalSecondsSkipped": {
+          "type": "number",
+          "description": "Total acumulado de segundos pulados."
+        },
+        "totalSegmentsSkipped": {
+          "type": "number",
+          "description": "Total acumulado de trechos pulados."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na criação."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na última atualização."
+        }
+      },
+      "required": [
+        "ownerId",
+        "autoSkipEnabled",
+        "privacyEmbed",
+        "skipCategories",
+        "playbackRate",
+        "totalSecondsSkipped",
+        "totalSegmentsSkipped",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchHistoryEntry": {
+      "title": "WatchHistoryEntry",
+      "description": "Registro organizado de vídeo assistido pelo usuário.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^[a-zA-Z0-9_\\-]{11}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "thumbnail": {
+          "type": "string",
+          "maxLength": 300,
+          "pattern": "^https://"
+        },
+        "duration": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "favorite": {
+          "type": "boolean"
+        },
+        "watchCount": {
+          "type": "number"
+        },
+        "skippedSeconds": {
+          "type": "number"
+        },
+        "skippedCount": {
+          "type": "number"
+        },
+        "watchedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "videoId",
+        "title",
+        "channelName",
+        "thumbnail",
+        "duration",
+        "durationSeconds",
+        "folder",
+        "note",
+        "favorite",
+        "watchCount",
+        "skippedSeconds",
+        "skippedCount",
+        "watchedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SearchHistoryEntry": {
+      "title": "SearchHistoryEntry",
+      "description": "Registro de pesquisa realizada pelo usuário.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "resultCount": {
+          "type": "number"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "searchedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "query",
+        "resultCount",
+        "pinned",
+        "searchedAt",
+        "createdAt"
+      ]
+    },
+    "CustomSkipSegment": {
+      "title": "CustomSkipSegment",
+      "description": "Trecho personalizado para pular em um vídeo específico.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoId": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^[a-zA-Z0-9_\\-]{11}$"
+        },
+        "startTime": {
+          "type": "number"
+        },
+        "endTime": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "sponsor",
+            "selfpromo",
+            "interaction",
+            "intro",
+            "outro",
+            "preview",
+            "music_offtopic",
+            "filler"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "videoId",
+        "startTime",
+        "endTime",
+        "category",
+        "label",
+        "createdAt"
+      ]
+    },
+    "MovieHistoryEntry": {
+      "title": "MovieHistoryEntry",
+      "description": "Registro organizado de filme assistido do catálogo de domínio público.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "movieId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[a-zA-Z0-9._\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["archive"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "creator": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "thumbnail": {
+          "type": "string",
+          "maxLength": 300,
+          "pattern": "^https://"
+        },
+        "duration": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "progressSeconds": {
+          "type": "number"
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "favorite": {
+          "type": "boolean"
+        },
+        "watchCount": {
+          "type": "number"
+        },
+        "watchedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "movieId",
+        "source",
+        "title",
+        "creator",
+        "year",
+        "thumbnail",
+        "duration",
+        "durationSeconds",
+        "progressSeconds",
+        "folder",
+        "note",
+        "favorite",
+        "watchCount",
+        "watchedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Preferências de pulo e contadores acumulados do usuário."
+    },
+    "/watchHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryEntry" },
+      "description": "Histórico organizado de vídeos assistidos."
+    },
+    "/movieHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/MovieHistoryEntry" },
+      "description": "Histórico organizado de filmes do catálogo público."
+    },
+    "/searchHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/SearchHistoryEntry" },
+      "description": "Histórico de pesquisas no YouTube."
+    },
+    "/customSkips/{skipId}": {
+      "schema": { "$ref": "#/entities/CustomSkipSegment" },
+      "description": "Trechos manuais de pulo criados pelo usuário."
+    }
+  }
+}

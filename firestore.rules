@@ -1,0 +1,559 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Global hardened helper primitives
+    // -----------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidVideoId(videoId) {
+      return videoId is string
+        && videoId.size() == 11
+        && videoId.matches('^[a-zA-Z0-9_\\-]{11}$');
+    }
+
+    function isValidMovieId(movieId) {
+      return movieId is string
+        && movieId.size() >= 3
+        && movieId.size() <= 120
+        && movieId.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'sponsor',
+        'selfpromo',
+        'interaction',
+        'intro',
+        'outro',
+        'preview',
+        'music_offtopic',
+        'filler'
+      ];
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    // -----------------------------------------------------------------------
+    // Validation blueprints (synchronized with firebase-blueprint.json)
+    // -----------------------------------------------------------------------
+    function isValidUserPreferences(data) {
+      return data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && data.autoSkipEnabled is bool
+        && data.privacyEmbed is bool
+        && data.skipCategories is list
+        && data.skipCategories.size() <= 8
+        && data.skipCategories.hasOnly([
+          'sponsor',
+          'selfpromo',
+          'interaction',
+          'intro',
+          'outro',
+          'preview',
+          'music_offtopic',
+          'filler'
+        ])
+        && data.playbackRate is number
+        && data.playbackRate >= 0.25
+        && data.playbackRate <= 2
+        && data.totalSecondsSkipped is number
+        && data.totalSecondsSkipped >= 0
+        && data.totalSecondsSkipped <= 99999999
+        && data.totalSegmentsSkipped is number
+        && data.totalSegmentsSkipped >= 0
+        && data.totalSegmentsSkipped <= 99999999
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchHistoryEntry(data) {
+      return data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && isValidVideoId(data.videoId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.channelName is string
+        && data.channelName.size() <= 120
+        && data.thumbnail is string
+        && data.thumbnail.size() <= 300
+        && data.thumbnail.matches('^https://.*$')
+        && data.duration is string
+        && data.duration.size() <= 20
+        && data.durationSeconds is number
+        && data.durationSeconds >= 0
+        && data.durationSeconds <= 864000
+        && data.folder is string
+        && data.folder.size() >= 1
+        && data.folder.size() <= 40
+        && data.note is string
+        && data.note.size() <= 500
+        && data.favorite is bool
+        && data.watchCount is number
+        && data.watchCount >= 1
+        && data.watchCount <= 100000
+        && data.skippedSeconds is number
+        && data.skippedSeconds >= 0
+        && data.skippedSeconds <= 864000
+        && data.skippedCount is number
+        && data.skippedCount >= 0
+        && data.skippedCount <= 100000
+        && data.watchedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSearchHistoryEntry(data) {
+      return data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && data.query is string
+        && data.query.size() >= 1
+        && data.query.size() <= 160
+        && data.resultCount is number
+        && data.resultCount >= 0
+        && data.resultCount <= 1000
+        && data.pinned is bool
+        && data.searchedAt is timestamp
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCustomSkipSegment(data) {
+      return data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && isValidVideoId(data.videoId)
+        && data.startTime is number
+        && data.startTime >= 0
+        && data.startTime <= 864000
+        && data.endTime is number
+        && data.endTime > data.startTime
+        && data.endTime <= 864000
+        && isValidCategory(data.category)
+        && data.label is string
+        && data.label.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMovieHistoryEntry(data) {
+      return data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && isValidMovieId(data.movieId)
+        && data.source == 'archive'
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.creator is string
+        && data.creator.size() <= 120
+        && data.year is string
+        && data.year.size() <= 12
+        && data.thumbnail is string
+        && data.thumbnail.size() <= 300
+        && data.thumbnail.matches('^https://.*$')
+        && data.duration is string
+        && data.duration.size() <= 20
+        && data.durationSeconds is number
+        && data.durationSeconds >= 0
+        && data.durationSeconds <= 864000
+        && data.progressSeconds is number
+        && data.progressSeconds >= 0
+        && data.progressSeconds <= 864000
+        && data.folder is string
+        && data.folder.size() >= 1
+        && data.folder.size() <= 40
+        && data.note is string
+        && data.note.size() <= 500
+        && data.favorite is bool
+        && data.watchCount is number
+        && data.watchCount >= 1
+        && data.watchCount <= 100000
+        && data.watchedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -----------------------------------------------------------------------
+    // /users/{userId} — User playback & skip preferences (no PII stored)
+    // -----------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && incoming().keys().hasAll([
+          'ownerId',
+          'autoSkipEnabled',
+          'privacyEmbed',
+          'skipCategories',
+          'playbackRate',
+          'totalSecondsSkipped',
+          'totalSegmentsSkipped',
+          'createdAt',
+          'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId',
+          'autoSkipEnabled',
+          'privacyEmbed',
+          'skipCategories',
+          'playbackRate',
+          'totalSecondsSkipped',
+          'totalSegmentsSkipped',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidUserPreferences(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserPreferences(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'autoSkipEnabled',
+          'privacyEmbed',
+          'skipCategories',
+          'playbackRate',
+          'totalSecondsSkipped',
+          'totalSegmentsSkipped',
+          'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    // -----------------------------------------------------------------------
+    // /watchHistory/{entryId} — Organized watch history per user
+    // -----------------------------------------------------------------------
+    match /watchHistory/{entryId} {
+      allow get: if isSignedIn()
+        && isValidId(entryId)
+        && isOwner(existing().ownerId);
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(entryId)
+        && incoming().keys().hasAll([
+          'ownerId',
+          'videoId',
+          'title',
+          'channelName',
+          'thumbnail',
+          'duration',
+          'durationSeconds',
+          'folder',
+          'note',
+          'favorite',
+          'watchCount',
+          'skippedSeconds',
+          'skippedCount',
+          'watchedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId',
+          'videoId',
+          'title',
+          'channelName',
+          'thumbnail',
+          'duration',
+          'durationSeconds',
+          'folder',
+          'note',
+          'favorite',
+          'watchCount',
+          'skippedSeconds',
+          'skippedCount',
+          'watchedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidWatchHistoryEntry(incoming())
+        && incoming().watchedAt == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(entryId)
+        && isValidWatchHistoryEntry(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().videoId == existing().videoId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: re-watch metadata refresh
+          (
+            incoming().watchedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'channelName',
+              'thumbnail',
+              'duration',
+              'durationSeconds',
+              'watchCount',
+              'watchedAt',
+              'updatedAt'
+            ])
+          )
+          // Action: organize (folder, note, favorite)
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'folder',
+            'note',
+            'favorite',
+            'updatedAt'
+          ])
+          // Action: increment skip stats
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'skippedSeconds',
+            'skippedCount',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(entryId)
+        && isOwner(existing().ownerId);
+    }
+
+    // -----------------------------------------------------------------------
+    // /searchHistory/{entryId} — Saved YouTube search queries per user
+    // -----------------------------------------------------------------------
+    match /searchHistory/{entryId} {
+      allow get: if isSignedIn()
+        && isValidId(entryId)
+        && isOwner(existing().ownerId);
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(entryId)
+        && incoming().keys().hasAll([
+          'ownerId',
+          'query',
+          'resultCount',
+          'pinned',
+          'searchedAt',
+          'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId',
+          'query',
+          'resultCount',
+          'pinned',
+          'searchedAt',
+          'createdAt'
+        ])
+        && isValidSearchHistoryEntry(incoming())
+        && incoming().searchedAt == request.time
+        && incoming().createdAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(entryId)
+        && isValidSearchHistoryEntry(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action: repeat search
+          (
+            incoming().searchedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'query',
+              'resultCount',
+              'searchedAt'
+            ])
+          )
+          // Action: pin/unpin
+          || incoming().diff(existing()).affectedKeys().hasOnly(['pinned'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(entryId)
+        && isOwner(existing().ownerId);
+    }
+
+    // -----------------------------------------------------------------------
+    // /customSkips/{skipId} — User-defined manual skip intervals per video
+    // -----------------------------------------------------------------------
+    match /customSkips/{skipId} {
+      allow get: if isSignedIn()
+        && isValidId(skipId)
+        && isOwner(existing().ownerId);
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(skipId)
+        && incoming().keys().hasAll([
+          'ownerId',
+          'videoId',
+          'startTime',
+          'endTime',
+          'category',
+          'label',
+          'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId',
+          'videoId',
+          'startTime',
+          'endTime',
+          'category',
+          'label',
+          'createdAt'
+        ])
+        && isValidCustomSkipSegment(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(skipId)
+        && isOwner(existing().ownerId);
+    }
+
+    // -----------------------------------------------------------------------
+    // /movieHistory/{entryId} — Organized public-domain movie history
+    // -----------------------------------------------------------------------
+    match /movieHistory/{entryId} {
+      allow get: if isSignedIn()
+        && isValidId(entryId)
+        && isOwner(existing().ownerId);
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(entryId)
+        && incoming().keys().hasAll([
+          'ownerId',
+          'movieId',
+          'source',
+          'title',
+          'creator',
+          'year',
+          'thumbnail',
+          'duration',
+          'durationSeconds',
+          'progressSeconds',
+          'folder',
+          'note',
+          'favorite',
+          'watchCount',
+          'watchedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId',
+          'movieId',
+          'source',
+          'title',
+          'creator',
+          'year',
+          'thumbnail',
+          'duration',
+          'durationSeconds',
+          'progressSeconds',
+          'folder',
+          'note',
+          'favorite',
+          'watchCount',
+          'watchedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidMovieHistoryEntry(incoming())
+        && incoming().watchedAt == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(entryId)
+        && isValidMovieHistoryEntry(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().movieId == existing().movieId
+        && incoming().source == existing().source
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: re-watch metadata refresh
+          (
+            incoming().watchedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'creator',
+              'year',
+              'thumbnail',
+              'duration',
+              'durationSeconds',
+              'watchCount',
+              'watchedAt',
+              'updatedAt'
+            ])
+          )
+          // Action: organize (folder, note, favorite)
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'folder',
+            'note',
+            'favorite',
+            'updatedAt'
+          ])
+          // Action: save resume progress
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'progressSeconds',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(entryId)
+        && isOwner(existing().ownerId);
+    }
+  }
+}
