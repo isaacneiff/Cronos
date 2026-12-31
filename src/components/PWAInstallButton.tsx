@@ -34,11 +34,11 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
     if (!showGuide) return null;
     return (
       <div
-        className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 backdrop-blur-sm sm:items-center"
+        className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm sm:items-center"
         onClick={() => setShowGuide(false)}
       >
         <div
-          className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#13151A] p-6 shadow-2xl"
+          className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-white/10 bg-[#13151A] p-5 shadow-2xl sm:p-6"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-start justify-between gap-3">
@@ -137,7 +137,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
           type="button"
           onClick={handleClick}
           aria-label="Instalar aplicativo"
-          className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[#181B22] text-[#F4F5F7] transition-colors hover:bg-[#222631] lg:hidden shrink-0"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#181B22] text-[#F4F5F7] transition-colors hover:bg-[#222631] lg:hidden shrink-0"
         >
           <Download className="h-4 w-4" />
         </button>

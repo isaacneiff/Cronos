@@ -24,6 +24,13 @@
     background-color: #0c0d10;
     color: #f4f5f7;
     font-family: var(--font-sans);
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+    max-width: 100%;
+    overscroll-behavior-x: none;
   }
 
   h1,
@@ -69,6 +76,18 @@
   }
   .pt-safe {
     padding-top: env(safe-area-inset-top, 0px);
+  }
+  .main-pb-mobile {
+    padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+  }
+  .main-pb-mobile-audio {
+    padding-bottom: calc(9.25rem + env(safe-area-inset-bottom, 0px));
+  }
+  @media (min-width: 1024px) {
+    .main-pb-mobile,
+    .main-pb-mobile-audio {
+      padding-bottom: 2rem;
+    }
   }
 }
 

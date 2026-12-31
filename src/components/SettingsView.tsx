@@ -174,7 +174,7 @@ export function SettingsView({ preferences, onUpdate }: SettingsViewProps) {
             Atalhos de teclado
           </h2>
         </div>
-        <div className="mt-3 grid grid-cols-2 gap-x-8 gap-y-2 text-xs sm:grid-cols-3">
+        <div className="mt-3 grid grid-cols-1 gap-x-8 gap-y-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
           {[
             ['/', 'Focar barra de busca'],
             ['Espaço / K', 'Pausar ou reproduzir'],

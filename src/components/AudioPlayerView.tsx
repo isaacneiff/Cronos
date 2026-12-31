@@ -113,14 +113,14 @@ export function AudioPlayerView({
   };
 
   return (
-    <div className="mx-auto w-full max-w-4xl">
+    <div className="mx-auto w-full max-w-4xl min-w-0">
       {/* Header */}
       <div className="border-b border-white/10 pb-4">
-        <h1 className="font-display text-xl font-semibold tracking-tight text-[#F4F5F7]">
+        <h1 className="font-display text-lg font-semibold tracking-tight text-[#F4F5F7] sm:text-xl">
           Áudio em segundo plano
         </h1>
         <p className="mt-1 text-xs leading-relaxed text-[#969BA8]">
-          Reprodução nativa para iPhone e Android — continua tocando com a tela bloqueada ou fora do navegador.
+          Toca com a tela bloqueada ou usando outros apps (no iPhone, não feche o app arrastando para cima — apenas minimize ou bloqueie a tela).
         </p>
       </div>
 
@@ -181,15 +181,15 @@ export function AudioPlayerView({
               </div>
             </div>
 
-            {/* Controls */}
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-1 items-center justify-center gap-2.5 sm:justify-start">
+            {/* Controls (stacked neatly on narrow phones so zero buttons clip off-screen) */}
+            <div className="mt-3 flex flex-col items-center gap-3 sm:flex-row sm:justify-between">
+              <div className="flex w-full max-w-xs items-center justify-between gap-1 sm:w-auto sm:max-w-none sm:justify-start sm:gap-2.5">
                 <button
                   type="button"
                   onClick={onPrevTrack}
                   disabled={!hasPrev && currentTime <= 3}
                   aria-label="Faixa anterior"
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.06] text-[#F4F5F7] transition-colors hover:bg-white/12 disabled:opacity-30"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-[#F4F5F7] transition-colors hover:bg-white/12 disabled:opacity-30 sm:h-11 sm:w-11"
                 >
                   <SkipBack className="h-4 w-4" />
                 </button>
@@ -197,7 +197,7 @@ export function AudioPlayerView({
                   type="button"
                   onClick={() => onSeekBy(-15)}
                   aria-label="Voltar 15 segundos"
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white sm:h-11 sm:w-11"
                 >
                   <RotateCcw className="h-4 w-4" />
                 </button>
@@ -205,7 +205,7 @@ export function AudioPlayerView({
                   type="button"
                   onClick={onTogglePlay}
                   aria-label={isPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
-                  className="flex h-14 w-14 items-center justify-center rounded-full bg-[#F4F5F7] text-[#0C0D10] shadow-lg transition-transform active:scale-95 hover:bg-white"
+                  className="flex h-13 w-13 shrink-0 items-center justify-center rounded-full bg-[#F4F5F7] text-[#0C0D10] shadow-lg transition-transform active:scale-95 hover:bg-white sm:h-14 sm:w-14"
                 >
                   {isPlaying ? (
                     <Pause className="h-6 w-6" fill="currentColor" />
@@ -217,7 +217,7 @@ export function AudioPlayerView({
                   type="button"
                   onClick={() => onSeekBy(30)}
                   aria-label="Avançar 30 segundos"
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white sm:h-11 sm:w-11"
                 >
                   <RotateCw className="h-4 w-4" />
                 </button>
@@ -226,50 +226,52 @@ export function AudioPlayerView({
                   onClick={onNextTrack}
                   disabled={!hasNext}
                   aria-label="Próxima faixa"
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.06] text-[#F4F5F7] transition-colors hover:bg-white/12 disabled:opacity-30"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-[#F4F5F7] transition-colors hover:bg-white/12 disabled:opacity-30 sm:h-11 sm:w-11"
                 >
                   <SkipForward className="h-4 w-4" />
                 </button>
               </div>
 
-              <select
-                aria-label="Velocidade do áudio"
-                value={playbackRate}
-                onChange={(e) => onChangeRate(Number(e.target.value))}
-                className="min-h-[40px] rounded-lg bg-[#181B22] px-2.5 font-mono text-xs text-[#F4F5F7] outline-none tabular-nums"
-              >
-                {AUDIO_SPEEDS.map((r) => (
-                  <option key={r} value={r} className="bg-[#13151A]">
-                    {r}x
-                  </option>
-                ))}
-              </select>
+              <div className="flex w-full items-center justify-end sm:w-auto">
+                <select
+                  aria-label="Velocidade do áudio"
+                  value={playbackRate}
+                  onChange={(e) => onChangeRate(Number(e.target.value))}
+                  className="min-h-[38px] rounded-lg bg-[#181B22] px-2.5 font-mono text-xs text-[#F4F5F7] outline-none tabular-nums"
+                >
+                  {AUDIO_SPEEDS.map((r) => (
+                    <option key={r} value={r} className="bg-[#13151A]">
+                      Velocidade {r}x
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
         </div>
       )}
 
       {/* Segmented Switch: Podcasts | Local Audio */}
-      <div className="mt-5 inline-flex items-center gap-1 rounded-lg bg-[#13151A] p-1">
+      <div className="mt-5 flex w-full items-center gap-1 rounded-lg bg-[#13151A] p-1 sm:inline-flex sm:w-auto">
         <button
           type="button"
           onClick={() => setTab('podcasts')}
-          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md px-3.5 text-xs font-medium transition-colors whitespace-nowrap ${
+          className={`inline-flex min-h-[40px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap sm:flex-none sm:px-3.5 sm:text-xs ${
             tab === 'podcasts' ? 'bg-[#222631] text-white' : 'text-[#969BA8] hover:text-white'
           }`}
         >
-          <Podcast className="h-3.5 w-3.5" />
-          Podcasts abertos
+          <Podcast className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Podcasts abertos</span>
         </button>
         <button
           type="button"
           onClick={() => setTab('local')}
-          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-md px-3.5 text-xs font-medium transition-colors whitespace-nowrap ${
+          className={`inline-flex min-h-[40px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap sm:flex-none sm:px-3.5 sm:text-xs ${
             tab === 'local' ? 'bg-[#222631] text-white' : 'text-[#969BA8] hover:text-white'
           }`}
         >
-          <FolderOpen className="h-3.5 w-3.5" />
-          Arquivos locais ({localTracks.length})
+          <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Locais ({localTracks.length})</span>
         </button>
       </div>
 
@@ -438,15 +440,15 @@ export function AudioPlayerView({
         </div>
       ) : (
         <div className="mt-4">
-          <form onSubmit={handlePodcastSearch} className="flex">
-            <div className="relative flex flex-1 items-center">
+          <form onSubmit={handlePodcastSearch} className="flex min-w-0">
+            <div className="relative flex min-w-0 flex-1 items-center">
               <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[#666C7A]" />
               <input
                 type="text"
                 value={searchDraft}
                 onChange={(e) => setSearchDraft(e.target.value)}
                 placeholder="Buscar podcast aberto..."
-                className="h-10 w-full rounded-l-lg border border-r-0 border-white/10 bg-[#13151A] pr-8 pl-9 text-sm text-[#F4F5F7] placeholder:text-[#666C7A] outline-none focus:border-white/25"
+                className="h-10 w-full min-w-0 rounded-l-lg border border-r-0 border-white/10 bg-[#13151A] pr-8 pl-9 text-base text-[#F4F5F7] placeholder:text-[#666C7A] outline-none focus:border-white/25 sm:text-sm"
               />
               {searchDraft && (
                 <button
@@ -461,7 +463,7 @@ export function AudioPlayerView({
             </div>
             <button
               type="submit"
-              className="h-10 rounded-r-lg border border-white/10 bg-[#181B22] px-4 text-xs font-medium text-[#F4F5F7] hover:bg-[#222631] whitespace-nowrap shrink-0"
+              className="h-10 rounded-r-lg border border-white/10 bg-[#181B22] px-3.5 text-xs font-medium text-[#F4F5F7] hover:bg-[#222631] whitespace-nowrap shrink-0 sm:px-4"
             >
               Buscar
             </button>

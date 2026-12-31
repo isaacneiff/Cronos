@@ -695,7 +695,7 @@ export function YouTubePlayer({
           role="dialog"
           aria-modal="true"
           aria-label="Tela escurecida para economia de bateria"
-          className="fixed inset-0 z-[70] flex flex-col items-center justify-between bg-[#020203]/98 px-6 py-12 pt-safe pb-safe text-center"
+          className="fixed inset-0 z-[70] flex flex-col items-center justify-between bg-[#020203]/98 px-5 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] text-center"
         >
           <button
             type="button"
@@ -791,8 +791,8 @@ export function YouTubePlayer({
 
         {/* Immersive Music Mode UI */}
         {musicMode && (
-          <div className="relative z-10 flex flex-col items-center px-5 py-7 sm:px-8 sm:py-9">
-            <div className="flex w-full items-center justify-between gap-2 pb-5">
+          <div className="relative z-10 flex flex-col items-center px-4 py-5 sm:px-8 sm:py-9">
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 pb-4 sm:pb-5">
               <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tracking-wide text-[#D1D5DB] uppercase">
                 <Headphones className="h-3.5 w-3.5 text-[#E5484D]" />
                 Modo música
@@ -839,12 +839,12 @@ export function YouTubePlayer({
             </div>
 
             {/* Oversized thumb-friendly Music Controls */}
-            <div className="mt-6 flex items-center justify-center gap-3 sm:gap-4">
+            <div className="mt-5 flex w-full max-w-xs items-center justify-between gap-1 sm:mt-6 sm:w-auto sm:max-w-none sm:justify-center sm:gap-4">
               <button
                 type="button"
                 onClick={() => (currentTime > 3 || !hasPrev ? handleSeekTo(0) : onPrevVideo?.())}
                 aria-label="Faixa anterior ou início"
-                className="flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.07] text-[#F4F5F7] transition-colors hover:bg-white/14"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/[0.07] text-[#F4F5F7] transition-colors hover:bg-white/14 sm:h-12 sm:w-12"
               >
                 <SkipBack className="h-5 w-5" />
               </button>
@@ -853,7 +853,7 @@ export function YouTubePlayer({
                 type="button"
                 onClick={() => handleSeekBy(-10)}
                 aria-label="Voltar 10 segundos"
-                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white sm:h-11 sm:w-11"
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
@@ -862,12 +862,12 @@ export function YouTubePlayer({
                 type="button"
                 onClick={handleTogglePlay}
                 aria-label={isPlaying ? 'Pausar música' : 'Reproduzir música'}
-                className="flex h-16 w-16 items-center justify-center rounded-full bg-[#F4F5F7] text-[#0C0D10] shadow-lg transition-transform active:scale-95 hover:bg-white"
+                className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[#F4F5F7] text-[#0C0D10] shadow-lg transition-transform active:scale-95 hover:bg-white sm:h-16 sm:w-16"
               >
                 {isPlaying ? (
-                  <Pause className="h-7 w-7" fill="currentColor" />
+                  <Pause className="h-6 w-6 sm:h-7 sm:w-7" fill="currentColor" />
                 ) : (
-                  <Play className="ml-0.5 h-7 w-7" fill="currentColor" />
+                  <Play className="ml-0.5 h-6 w-6 sm:h-7 sm:w-7" fill="currentColor" />
                 )}
               </button>
 
@@ -875,7 +875,7 @@ export function YouTubePlayer({
                 type="button"
                 onClick={() => handleSeekBy(10)}
                 aria-label="Avançar 10 segundos"
-                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white sm:h-11 sm:w-11"
               >
                 <RotateCw className="h-4 w-4" />
               </button>
@@ -885,7 +885,7 @@ export function YouTubePlayer({
                 onClick={() => onNextVideo?.()}
                 disabled={!hasNext}
                 aria-label="Próxima faixa"
-                className="flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.07] text-[#F4F5F7] transition-colors hover:bg-white/14 disabled:opacity-30"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/[0.07] text-[#F4F5F7] transition-colors hover:bg-white/14 disabled:opacity-30 sm:h-12 sm:w-12"
               >
                 <SkipForward className="h-5 w-5" />
               </button>
@@ -1030,11 +1030,11 @@ export function YouTubePlayer({
             })}
         </div>
 
-        <div className="mt-1.5 flex items-center justify-between font-mono text-[11px] text-[#969BA8] tabular-nums">
-          <span>
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[11px] text-[#969BA8] tabular-nums">
+          <span className="shrink-0">
             {formatTime(currentTime)} / {duration > 0 ? formatTime(duration) : video.duration || '--:--'}
           </span>
-          <span>
+          <span className="min-w-0 text-right">
             {loadingSegments
               ? 'Verificando trechos patrocinados...'
               : allSegments.length > 0
@@ -1185,7 +1185,7 @@ export function YouTubePlayer({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={onToggleFavorite}
@@ -1223,7 +1223,7 @@ export function YouTubePlayer({
       {/* Segments List & Custom Skip Creator */}
       <div className="mt-6 grid gap-6 border-t border-white/10 pt-5 lg:grid-cols-2">
         <div>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-sm font-semibold text-[#F4F5F7]">
               Trechos identificados ({allSegments.length})
             </h2>
@@ -1325,8 +1325,8 @@ export function YouTubePlayer({
                 const color = SKIP_CATEGORY_META[seg.category]?.color || '#22c55e';
                 const dur = Math.max(0, Math.round(seg.endTime - seg.startTime));
                 return (
-                  <li key={seg.id} className="flex items-center justify-between gap-3 py-2 text-xs">
-                    <div className="flex min-w-0 items-center gap-2.5">
+                  <li key={seg.id} className="flex items-center justify-between gap-2 py-2 text-xs">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span
                         className="h-2.5 w-2.5 shrink-0 rounded-sm"
                         style={{ backgroundColor: color, opacity: enabled ? 1 : 0.35 }}

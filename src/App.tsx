@@ -138,6 +138,28 @@ export default function App() {
   const [audioCurrentTime, setAudioCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
   const [audioPlaybackRate, setAudioPlaybackRate] = useState(1);
+  const audioQueueRef = useRef<AudioTrack[]>([]);
+  const activeAudioTrackRef = useRef<AudioTrack | null>(null);
+  const audioPlaybackRateRef = useRef(1);
+
+  useEffect(() => {
+    audioQueueRef.current = audioQueue;
+    activeAudioTrackRef.current = activeAudioTrack;
+    audioPlaybackRateRef.current = audioPlaybackRate;
+  }, [audioQueue, activeAudioTrack, audioPlaybackRate]);
+
+  // Promote iOS 17+ audio session to media playback (bypasses Silent switch & enables lock-screen audio)
+  useEffect(() => {
+    if (!isMobileOS || typeof navigator === 'undefined') return;
+    const nav = navigator as unknown as { audioSession?: { type: string } };
+    if (nav.audioSession) {
+      try {
+        nav.audioSession.type = 'playback';
+      } catch {
+        // Ignore unsupported browsers
+      }
+    }
+  }, [isMobileOS]);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const initialLoadRef = useRef(false);
@@ -542,22 +564,44 @@ export default function App() {
     };
   }, []);
 
-  const handlePlayAudioTrack = useCallback((track: AudioTrack, queue: AudioTrack[]) => {
-    setAudioQueue(queue);
-    setActiveAudioTrack(track);
-    setAudioCurrentTime(0);
-    setAudioDuration(0);
-    const el = audioRef.current;
-    if (el) {
-      if (el.src !== track.audioUrl) {
-        el.src = track.audioUrl;
+  const handlePlayAudioTrack = useCallback(
+    (track: AudioTrack, queue: AudioTrack[]) => {
+      audioQueueRef.current = queue;
+      activeAudioTrackRef.current = track;
+      setAudioQueue(queue);
+      setActiveAudioTrack(track);
+      setAudioCurrentTime(0);
+      setAudioDuration(0);
+
+      // Ensure iOS media playback session right inside user gesture
+      const nav = navigator as unknown as { audioSession?: { type: string } };
+      if (nav.audioSession) {
+        try {
+          nav.audioSession.type = 'playback';
+        } catch {
+          // Ignore
+        }
       }
-      el.playbackRate = audioPlaybackRate;
-      el.play().catch(() => {
-        setIsAudioPlaying(false);
-      });
-    }
-  }, [audioPlaybackRate]);
+
+      const el = audioRef.current;
+      if (el) {
+        const nextSrc = track.audioUrl;
+        if (el.currentSrc !== nextSrc && el.src !== nextSrc) {
+          el.src = nextSrc;
+          el.load();
+        }
+        el.playbackRate = audioPlaybackRateRef.current || 1;
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            setIsAudioPlaying(false);
+            showToast('Toque em Play novamente para iniciar o áudio neste aparelho.');
+          });
+        }
+      }
+    },
+    [showToast]
+  );
 
   const handleToggleAudioPlay = useCallback(() => {
     const el = audioRef.current;
@@ -605,10 +649,14 @@ export default function App() {
   }, [activeAudioIndex, audioQueue, handlePlayAudioTrack]);
 
   const handleNextAudioTrack = useCallback(() => {
-    if (activeAudioIndex >= 0 && activeAudioIndex < audioQueue.length - 1) {
-      handlePlayAudioTrack(audioQueue[activeAudioIndex + 1], audioQueue);
+    const q = audioQueueRef.current;
+    const current = activeAudioTrackRef.current;
+    if (!current || q.length === 0) return;
+    const idx = q.findIndex((t) => t.id === current.id);
+    if (idx >= 0 && idx < q.length - 1) {
+      handlePlayAudioTrack(q[idx + 1], q);
     }
-  }, [activeAudioIndex, audioQueue, handlePlayAudioTrack]);
+  }, [handlePlayAudioTrack]);
 
   const handleChangeAudioRate = useCallback((rate: number) => {
     setAudioPlaybackRate(rate);
@@ -634,18 +682,17 @@ export default function App() {
         });
       });
       if (added.length === 0) return;
-      setLocalTracks((prev) => {
-        const next = [...added, ...prev];
-        if (!activeAudioTrack) {
-          setTimeout(() => handlePlayAudioTrack(added[0], next), 0);
-        }
-        return next;
-      });
+      const nextList = [...added, ...localTracks];
+      setLocalTracks(nextList);
+      if (!activeAudioTrackRef.current) {
+        // Call synchronously inside file-picker event to preserve iOS user-gesture activation
+        handlePlayAudioTrack(added[0], nextList);
+      }
       showToast(
         `${added.length} arquivo${added.length > 1 ? 's' : ''} pronto${added.length > 1 ? 's' : ''} para tela bloqueada.`
       );
     },
-    [activeAudioTrack, handlePlayAudioTrack, showToast]
+    [localTracks, handlePlayAudioTrack, showToast]
   );
 
   const handleRemoveLocalTrack = useCallback(
@@ -690,13 +737,21 @@ export default function App() {
     if (!isMobileOS || !activeAudioTrack) return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
+    const resolveArtwork = (src?: string) => {
+      const candidate = src || '/pwa-512x512.png';
+      try {
+        return new URL(candidate, window.location.origin).href;
+      } catch {
+        return candidate;
+      }
+    };
     try {
       ms.metadata = new MediaMetadata({
         title: activeAudioTrack.title,
         artist: activeAudioTrack.artist,
         album: activeAudioTrack.source === 'local' ? 'Corto · Arquivo local' : 'Corto · Podcast',
         artwork: [
-          { src: activeAudioTrack.artwork || '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          { src: resolveArtwork(activeAudioTrack.artwork), sizes: '512x512', type: 'image/png' },
         ],
       });
     } catch {
@@ -741,11 +796,16 @@ export default function App() {
     if (!isMobileOS || !activeAudioTrack) return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     navigator.mediaSession.playbackState = isAudioPlaying ? 'playing' : 'paused';
-    if (audioDuration > 0 && 'setPositionState' in navigator.mediaSession) {
+    if (
+      audioDuration > 0 &&
+      Number.isFinite(audioDuration) &&
+      'setPositionState' in navigator.mediaSession
+    ) {
       try {
+        const rate = audioPlaybackRate > 0 && Number.isFinite(audioPlaybackRate) ? audioPlaybackRate : 1;
         navigator.mediaSession.setPositionState({
           duration: audioDuration,
-          playbackRate: audioPlaybackRate || 1,
+          playbackRate: rate,
           position: Math.min(audioDuration, Math.max(0, audioCurrentTime)),
         });
       } catch {
@@ -1085,101 +1145,105 @@ export default function App() {
         : 'grid-cols-4';
 
   return (
-    <div className="min-h-screen bg-[#0C0D10] text-[#F4F5F7]">
-      {/* Top Bar (compact on mobile to keep combined sticky chrome under 15%) */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-white/8 bg-[#0C0D10]/95 px-3 pt-safe backdrop-blur-md lg:h-16 lg:gap-8 lg:px-6">
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            aria-label="Abrir navegação"
-            className="hidden h-9 w-9 items-center justify-center rounded-lg text-[#969BA8] hover:bg-white/8 hover:text-white"
-          >
-            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('explore')}
-            className="font-display text-lg font-bold tracking-tight text-[#F4F5F7] sm:text-xl whitespace-nowrap shrink-0"
-          >
-            Corto
-          </button>
-        </div>
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-[#0C0D10] text-[#F4F5F7]">
+      {/* Top Bar: pt-safe sits OUTSIDE the fixed 56px row so iPhone notch never squishes controls */}
+      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0C0D10]/95 pt-safe backdrop-blur-md">
+        <div className="flex h-14 items-center justify-between gap-2 px-2.5 sm:px-4 lg:h-16 lg:gap-8 lg:px-6">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Abrir navegação"
+              className="hidden h-9 w-9 items-center justify-center rounded-lg text-[#969BA8] hover:bg-white/8 hover:text-white"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('explore')}
+              className="font-display text-base font-bold tracking-tight text-[#F4F5F7] sm:text-xl whitespace-nowrap shrink-0"
+            >
+              Corto
+            </button>
+          </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex min-w-0 flex-1 max-w-2xl">
-          <div className="relative flex w-full items-center">
-            <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[#666C7A]" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={
-                view === 'movies'
-                  ? 'Buscar filme gratuito no YouTube...'
-                  : view === 'audio' && isMobileOS
-                    ? 'Buscar podcast aberto...'
-                    : 'Pesquise ou cole link...'
-              }
-              className="h-10 w-full rounded-l-lg border border-r-0 border-white/10 bg-[#13151A] pr-8 pl-9 text-sm text-[#F4F5F7] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25"
-            />
-            {searchInput && (
+          <form onSubmit={handleSearchSubmit} className="flex min-w-0 flex-1 max-w-2xl">
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <Search className="pointer-events-none absolute left-2.5 h-4 w-4 text-[#666C7A] sm:left-3" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder={
+                  view === 'movies'
+                    ? 'Buscar filme grátis...'
+                    : view === 'audio' && isMobileOS
+                      ? 'Buscar podcast...'
+                      : 'Buscar ou colar link...'
+                }
+                className="h-9 w-full min-w-0 rounded-l-lg border border-r-0 border-white/10 bg-[#13151A] pr-7 pl-8 text-base text-[#F4F5F7] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25 sm:h-10 sm:pr-8 sm:pl-9 sm:text-sm"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput('')}
+                  aria-label="Limpar busca"
+                  className="absolute right-2 text-[#666C7A] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={isSearching}
+              aria-label="Buscar"
+              className="inline-flex h-9 items-center justify-center rounded-r-lg border border-white/10 bg-[#181B22] px-2.5 text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#222631] disabled:opacity-60 sm:h-10 sm:px-4 whitespace-nowrap shrink-0"
+            >
+              <Search className="h-4 w-4 sm:hidden" />
+              <span className="hidden sm:inline">Buscar</span>
+            </button>
+          </form>
+
+          <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
+            <PWAInstallButton variant="compact" />
+            {user ? (
+              <div className="flex items-center gap-2">
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={user.displayName || 'Perfil'}
+                    referrerPolicy="no-referrer"
+                    className="h-8 w-8 rounded-full object-cover ring-1 ring-white/15"
+                  />
+                ) : (
+                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1E222B] text-xs font-semibold text-white">
+                    {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  disabled={authBusy}
+                  title="Sair"
+                  className="hidden h-9 items-center gap-1.5 rounded-lg bg-[#181B22] px-3 text-xs font-medium text-[#969BA8] transition-colors hover:bg-[#1E222B] hover:text-white sm:inline-flex whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sair
+                </button>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={() => setSearchInput('')}
-                aria-label="Limpar busca"
-                className="absolute right-2.5 text-[#666C7A] hover:text-white"
+                onClick={handleSignIn}
+                disabled={authBusy}
+                className="h-9 rounded-lg bg-[#E5484D] px-2.5 text-xs font-medium text-white transition-colors hover:bg-[#EF5A5F] disabled:opacity-60 sm:px-4 whitespace-nowrap shrink-0"
               >
-                <X className="h-3.5 w-3.5" />
+                Entrar
               </button>
             )}
           </div>
-          <button
-            type="submit"
-            disabled={isSearching}
-            className="h-10 rounded-r-lg border border-white/10 bg-[#181B22] px-3 text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#222631] disabled:opacity-60 sm:px-4 whitespace-nowrap shrink-0"
-          >
-            Buscar
-          </button>
-        </form>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton variant="compact" />
-          {user ? (
-            <div className="flex items-center gap-2.5">
-              {user.photoURL ? (
-                <img
-                  src={user.photoURL}
-                  alt={user.displayName || 'Perfil'}
-                  referrerPolicy="no-referrer"
-                  className="h-8 w-8 rounded-full object-cover ring-1 ring-white/15"
-                />
-              ) : (
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1E222B] text-xs font-semibold text-white">
-                  {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={handleSignOut}
-                disabled={authBusy}
-                title="Sair"
-                className="hidden h-9 items-center gap-1.5 rounded-lg bg-[#181B22] px-3 text-xs font-medium text-[#969BA8] transition-colors hover:bg-[#1E222B] hover:text-white sm:inline-flex whitespace-nowrap shrink-0"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                Sair
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleSignIn}
-              disabled={authBusy}
-              className="h-9 rounded-lg bg-[#E5484D] px-4 text-xs font-medium text-white transition-colors hover:bg-[#EF5A5F] disabled:opacity-60 whitespace-nowrap shrink-0"
-            >
-              Entrar
-            </button>
-          )}
         </div>
       </header>
 
@@ -1265,7 +1329,13 @@ export default function App() {
         )}
 
         {/* Main Content Viewport */}
-        <main className="min-w-0 flex-1 px-4 py-5 pb-24 sm:px-6 lg:px-8 lg:py-7 lg:pb-8">
+        <main
+          className={`min-w-0 flex-1 overflow-x-clip px-3 py-4 sm:px-6 lg:px-8 lg:py-7 ${
+            isMobileOS && activeAudioTrack && view !== 'audio'
+              ? 'main-pb-mobile-audio'
+              : 'main-pb-mobile'
+          }`}
+        >
           {view === 'explore' && (
             <div className="mx-auto w-full max-w-[1400px]">
               {/* Interactive Topic Shortcuts */}
@@ -1505,12 +1575,12 @@ export default function App() {
         </main>
       </div>
 
-      {/* Hidden persistent native HTML5 <audio> for lock-screen playback (iPhone/Android only) */}
+      {/* Persistent native HTML5 <audio> for lock-screen playback (no display:none so iOS WebKit keeps session active) */}
       {isMobileOS && (
         <audio
           ref={audioRef}
           playsInline
-          preload="metadata"
+          preload="auto"
           onPlay={() => setIsAudioPlaying(true)}
           onPause={() => setIsAudioPlaying(false)}
           onTimeUpdate={(e) => setAudioCurrentTime(e.currentTarget.currentTime)}
@@ -1524,8 +1594,12 @@ export default function App() {
               setAudioDuration(e.currentTarget.duration);
             }
           }}
+          onError={() => {
+            setIsAudioPlaying(false);
+            showToast('Não foi possível reproduzir este arquivo ou episódio no iPhone.');
+          }}
           onEnded={handleNextAudioTrack}
-          className="hidden"
+          aria-hidden="true"
         />
       )}
 
@@ -1588,7 +1662,7 @@ export default function App() {
           {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.id;
-              const shortLabel = item.id === 'settings' ? 'Ajustes' : item.label;
+              const shortLabel = item.id === 'settings' ? 'Ajustes' : item.id === 'watch' ? 'Player' : item.label;
               return (
                 <button
                   key={item.id}
@@ -1597,12 +1671,14 @@ export default function App() {
                     setView(item.id);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
-                  className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 px-1 transition-colors ${
+                  className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 px-0.5 transition-colors ${
                     active ? 'text-[#E5484D]' : 'text-[#969BA8] hover:text-white'
                   }`}
                 >
-                  <Icon className="h-[19px] w-[19px]" />
-                  <span className="text-[10px] font-medium tracking-tight">{shortLabel}</span>
+                  <Icon className="h-[18px] w-[18px] shrink-0" />
+                  <span className="max-w-full truncate text-[10px] font-medium leading-tight tracking-tight">
+                    {shortLabel}
+                  </span>
                 </button>
               );
             })}
@@ -1617,7 +1693,13 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed right-4 bottom-20 left-4 z-50 rounded-lg border border-white/12 bg-[#181B22] px-4 py-2.5 text-center text-xs font-medium text-[#F4F5F7] shadow-xl sm:left-auto sm:right-5 sm:text-left lg:bottom-5"
+          style={{
+            bottom:
+              isMobileOS && activeAudioTrack && view !== 'audio'
+                ? 'calc(8rem + env(safe-area-inset-bottom, 0px))'
+                : 'calc(4.5rem + env(safe-area-inset-bottom, 0px))',
+          }}
+          className="fixed right-3 left-3 z-50 rounded-lg border border-white/12 bg-[#181B22] px-4 py-2.5 text-center text-xs font-medium text-[#F4F5F7] shadow-xl sm:left-auto sm:right-5 sm:max-w-sm sm:text-left lg:!bottom-5"
         >
           {toast}
         </div>

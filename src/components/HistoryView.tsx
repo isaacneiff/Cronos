@@ -204,7 +204,7 @@ export function HistoryView({
 
       {/* Segmented Tabs + Filter Toolbar */}
       <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="inline-flex items-center gap-1 overflow-x-auto rounded-lg bg-[#13151A] p-1">
+        <div className="flex w-full items-center gap-1 overflow-x-auto rounded-lg bg-[#13151A] p-1 sm:inline-flex sm:w-auto">
           {(
             [
               { id: 'all', label: 'Todos' },
@@ -220,7 +220,7 @@ export function HistoryView({
                 setTab(item.id);
                 setConfirmClear(false);
               }}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:px-3.5 ${
                 tab === item.id ? 'bg-[#222631] text-white' : 'text-[#969BA8] hover:text-white'
               }`}
             >
@@ -229,8 +229,8 @@ export function HistoryView({
           ))}
         </div>
 
-        <div className="flex flex-1 items-center gap-2 sm:max-w-md sm:justify-end">
-          <div className="relative flex-1">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-md sm:justify-end">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#666C7A]" />
             <input
               type="text"
@@ -376,7 +376,7 @@ export function HistoryView({
                 <button
                   type="button"
                   onClick={() => onPlayVideo(item)}
-                  className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-md bg-[#181B22] sm:w-36"
+                  className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-md bg-[#181B22] sm:w-36"
                 >
                   <img
                     src={item.thumbnail}
@@ -427,7 +427,7 @@ export function HistoryView({
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center justify-end gap-1.5 pl-0 sm:pl-4">
+              <div className="flex flex-wrap shrink-0 items-center justify-end gap-1.5 pl-0 sm:pl-4">
                 <div className="inline-flex h-8 items-center gap-1 rounded-md bg-[#181B22] px-2 text-xs text-[#969BA8]">
                   <Folder className="h-3 w-3 shrink-0" />
                   <select
