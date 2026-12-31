@@ -17,6 +17,7 @@ import {
   Pause,
   Play,
   Plus,
+  Repeat,
   Repeat1,
   RotateCcw,
   RotateCw,
@@ -56,14 +57,17 @@ declare global {
           events?: {
             onReady?: (event: { target: YTPlayerInstance }) => void;
             onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
+            onError?: (event: { data: number; target: YTPlayerInstance }) => void;
           };
         }
       ) => YTPlayerInstance;
       PlayerState: {
+        UNSTARTED?: number;
         ENDED: number;
         PLAYING: number;
         PAUSED: number;
         BUFFERING: number;
+        CUED?: number;
       };
     };
     onYouTubeIframeAPIReady?: () => void;
@@ -72,6 +76,7 @@ declare global {
 
 interface YTPlayerInstance {
   destroy: () => void;
+  loadVideoById: (video: string | { videoId: string; startSeconds?: number }) => void;
   playVideo: () => void;
   pauseVideo: () => void;
   seekTo: (seconds: number, allowSeekAhead?: boolean) => void;
@@ -111,6 +116,7 @@ export interface YouTubePlayerHandle {
   pause: () => void;
   play: () => void;
   togglePlay: () => void;
+  restart: () => void;
 }
 
 interface YouTubePlayerProps {
@@ -135,11 +141,15 @@ interface YouTubePlayerProps {
   onPrevVideo?: () => void;
   hasNext?: boolean;
   hasPrev?: boolean;
+  autoPlayEnabled?: boolean;
+  onToggleAutoPlay?: () => void;
   onSaveToPlaylist?: () => void;
   activePlaylistInfo?: {
     name: string;
     index: number;
     total: number;
+    repeatPlaylist?: boolean;
+    onToggleRepeatPlaylist?: () => void;
     onExit: () => void;
   };
   minimized?: boolean;
@@ -176,6 +186,8 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     onPrevVideo,
     hasNext = false,
     hasPrev = false,
+    autoPlayEnabled = true,
+    onToggleAutoPlay,
     onSaveToPlaylist,
     activePlaylistInfo,
     minimized = false,
@@ -191,6 +203,15 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   const containerRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const skippedIdsRef = useRef<Set<string>>(new Set());
+  const initialVideoIdRef = useRef(video.videoId);
+  const loadedVideoIdRef = useRef(video.videoId);
+  const latestVideoIdRef = useRef(video.videoId);
+  const endedFiredForIdRef = useRef<string | null>(null);
+  const errorSkippedIdRef = useRef<string | null>(null);
+  const isPlayingRef = useRef(false);
+  const hasStartedCurrentTrackRef = useRef(false);
+  const trackLoadStartedAtRef = useRef(Date.now());
+  latestVideoIdRef.current = video.videoId;
 
   const [isReady, setIsReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -250,8 +271,11 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     allSegments,
     activeCategories,
     autoSkipEnabled: preferences.autoSkipEnabled,
+    autoPlayEnabled,
     repeatOne,
+    hasNext,
     hasPrev,
+    playbackRate: preferences.playbackRate,
     onSegmentSkipped,
     onVideoEnded,
     onNextVideo,
@@ -264,8 +288,11 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       allSegments,
       activeCategories,
       autoSkipEnabled: preferences.autoSkipEnabled,
+      autoPlayEnabled,
       repeatOne,
+      hasNext,
       hasPrev,
+      playbackRate: preferences.playbackRate,
       onSegmentSkipped,
       onVideoEnded,
       onNextVideo,
@@ -276,8 +303,11 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     allSegments,
     activeCategories,
     preferences.autoSkipEnabled,
+    autoPlayEnabled,
     repeatOne,
+    hasNext,
     hasPrev,
+    preferences.playbackRate,
     onSegmentSkipped,
     onVideoEnded,
     onNextVideo,
@@ -314,18 +344,52 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
 
   useEffect(() => {
     skippedIdsRef.current.clear();
+    endedFiredForIdRef.current = null;
+    errorSkippedIdRef.current = null;
+    isPlayingRef.current = false;
+    hasStartedCurrentTrackRef.current = false;
+    trackLoadStartedAtRef.current = Date.now();
     setSkipNotice(null);
     setCurrentTime(0);
     setDuration(video.durationSeconds || 0);
-    setIsReady(false);
-    setIsPlaying(false);
-  }, [video.videoId, video.durationSeconds]);
 
-  // Mount YouTube IFrame Player API
+    const p = playerRef.current;
+    if (isReady && p && loadedVideoIdRef.current !== video.videoId) {
+      loadedVideoIdRef.current = video.videoId;
+      try {
+        p.loadVideoById({ videoId: video.videoId, startSeconds: 0 });
+        if (latestRef.current.playbackRate !== 1) {
+          p.setPlaybackRate(latestRef.current.playbackRate);
+        }
+        // Nudge playVideo in case mobile browser cued instead of auto-starting
+        window.setTimeout(() => {
+          if (loadedVideoIdRef.current !== video.videoId) return;
+          try {
+            const st = playerRef.current?.getPlayerState?.();
+            if (st === -1 || st === 5 || st === 2) {
+              playerRef.current?.playVideo();
+            }
+          } catch {
+            // Ignore
+          }
+        }, 450);
+      } catch {
+        // Ignore transient load error
+      }
+    }
+  }, [video.videoId, video.durationSeconds, isReady]);
+
+  // Mount YouTube IFrame Player API once (never destroy on track changes so autoplay stays unlocked)
   useEffect(() => {
     let cancelled = false;
     const hostEl = containerRef.current;
     if (!hostEl) return;
+
+    setIsReady(false);
+    setIsPlaying(false);
+    isPlayingRef.current = false;
+    loadedVideoIdRef.current = latestVideoIdRef.current;
+    initialVideoIdRef.current = latestVideoIdRef.current;
 
     // Create a fresh child div because YT.Player replaces the target element
     hostEl.innerHTML = '';
@@ -334,6 +398,31 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     mountDiv.style.height = '100%';
     hostEl.appendChild(mountDiv);
 
+    const triggerTrackEnded = (target: YTPlayerInstance) => {
+      const currentId = latestVideoIdRef.current;
+      if (latestRef.current.repeatOne) {
+        try {
+          skippedIdsRef.current.clear();
+          endedFiredForIdRef.current = null;
+          target.seekTo(0, true);
+          target.playVideo();
+          setCurrentTime(0);
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+          return;
+        } catch {
+          // Fall through
+        }
+      }
+      if (endedFiredForIdRef.current === currentId) return;
+      endedFiredForIdRef.current = currentId;
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      if (latestRef.current.autoPlayEnabled) {
+        latestRef.current.onVideoEnded?.();
+      }
+    };
+
     loadYouTubeIframeAPI().then(() => {
       if (cancelled || !window.YT?.Player) return;
 
@@ -341,25 +430,44 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         host: preferences.privacyEmbed
           ? 'https://www.youtube-nocookie.com'
           : 'https://www.youtube.com',
-        videoId: video.videoId,
+        videoId: initialVideoIdRef.current,
         playerVars: {
           autoplay: 1,
+          controls: 1,
+          enablejsapi: 1,
+          origin: typeof window !== 'undefined' ? window.location.origin : undefined,
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
           cc_lang_pref: 'pt',
           hl: 'pt-BR',
-        },
+        } as Record<string, string | number>,
         events: {
           onReady: (e) => {
             if (cancelled) return;
             playerRef.current = e.target;
             setIsReady(true);
+
+            if (loadedVideoIdRef.current !== latestVideoIdRef.current) {
+              loadedVideoIdRef.current = latestVideoIdRef.current;
+              try {
+                e.target.loadVideoById({ videoId: latestVideoIdRef.current, startSeconds: 0 });
+              } catch {
+                // Ignore
+              }
+            } else {
+              try {
+                e.target.playVideo();
+              } catch {
+                // Ignore autoplay rejection before user gesture
+              }
+            }
+
             const dur = e.target.getDuration();
             if (dur > 0) setDuration(dur);
-            if (preferences.playbackRate !== 1) {
+            if (latestRef.current.playbackRate !== 1) {
               try {
-                e.target.setPlaybackRate(preferences.playbackRate);
+                e.target.setPlaybackRate(latestRef.current.playbackRate);
               } catch {
                 // Ignore if rate unsupported
               }
@@ -370,27 +478,37 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
             const state = window.YT?.PlayerState;
             if (!state) return;
             if (e.data === state.PLAYING) {
+              isPlayingRef.current = true;
+              hasStartedCurrentTrackRef.current = true;
               setIsPlaying(true);
+              endedFiredForIdRef.current = null;
               latestRef.current.onPlaybackStart?.();
               const dur = e.target.getDuration();
               if (dur > 0) setDuration(dur);
             } else if (e.data === state.PAUSED || e.data === state.BUFFERING) {
+              isPlayingRef.current = false;
               setIsPlaying(false);
             } else if (e.data === state.ENDED) {
-              if (latestRef.current.repeatOne) {
-                try {
-                  e.target.seekTo(0, true);
-                  e.target.playVideo();
-                  skippedIdsRef.current.clear();
-                  setCurrentTime(0);
-                  setIsPlaying(true);
-                  return;
-                } catch {
-                  // Fall through if replay fails
-                }
+              const elapsedSinceLoad = Date.now() - trackLoadStartedAtRef.current;
+              if (hasStartedCurrentTrackRef.current || elapsedSinceLoad > 1800) {
+                triggerTrackEnded(e.target);
               }
-              setIsPlaying(false);
-              latestRef.current.onVideoEnded?.();
+            }
+          },
+          onError: () => {
+            if (cancelled) return;
+            const currentId = latestVideoIdRef.current;
+            if (
+              errorSkippedIdRef.current !== currentId &&
+              latestRef.current.autoPlayEnabled &&
+              latestRef.current.hasNext
+            ) {
+              errorSkippedIdRef.current = currentId;
+              window.setTimeout(() => {
+                if (!cancelled && latestVideoIdRef.current === currentId) {
+                  latestRef.current.onNextVideo?.();
+                }
+              }, 900);
             }
           },
         },
@@ -408,7 +526,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       }
       playerRef.current = null;
     };
-  }, [video.videoId, preferences.privacyEmbed]);
+  }, [preferences.privacyEmbed]);
 
   // Apply playback rate changes dynamically
   useEffect(() => {
@@ -420,7 +538,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     }
   }, [isReady, preferences.playbackRate]);
 
-  // Real-time segment skipping loop (runs strictly client-side while playing)
+  // Real-time segment skipping + end-of-track safety polling loop
   useEffect(() => {
     if (!isReady) return;
     const timer = window.setInterval(() => {
@@ -428,14 +546,50 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       if (!p) return;
       let t = 0;
       let dur = 0;
+      let pState = -1;
       try {
         t = p.getCurrentTime();
         dur = p.getDuration();
+        pState = p.getPlayerState?.() ?? -1;
       } catch {
         return;
       }
       if (Number.isFinite(t)) setCurrentTime(t);
       if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+
+      if (pState === 1) {
+        hasStartedCurrentTrackRef.current = true;
+      }
+
+      // Backup end-of-track detection in case YouTube IFrame drops ENDED in throttled tabs
+      const canDetectEnd =
+        hasStartedCurrentTrackRef.current || Date.now() - trackLoadStartedAtRef.current > 2500;
+      const reachedEnd =
+        canDetectEnd && (pState === 0 || (dur > 3 && t >= dur - 0.3 && isPlayingRef.current));
+      if (reachedEnd) {
+        const currentId = latestVideoIdRef.current;
+        if (latestRef.current.repeatOne) {
+          try {
+            skippedIdsRef.current.clear();
+            endedFiredForIdRef.current = null;
+            p.seekTo(0, true);
+            p.playVideo();
+            setCurrentTime(0);
+            return;
+          } catch {
+            // Fall through
+          }
+        }
+        if (endedFiredForIdRef.current !== currentId) {
+          endedFiredForIdRef.current = currentId;
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          if (latestRef.current.autoPlayEnabled) {
+            latestRef.current.onVideoEnded?.();
+          }
+          return;
+        }
+      }
 
       const { autoSkipEnabled, allSegments: segs, activeCategories: cats, onSegmentSkipped: onSkip } =
         latestRef.current;
@@ -494,6 +648,19 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       },
       togglePlay: () => {
         handleTogglePlay();
+      },
+      restart: () => {
+        try {
+          skippedIdsRef.current.clear();
+          endedFiredForIdRef.current = null;
+          hasStartedCurrentTrackRef.current = false;
+          trackLoadStartedAtRef.current = Date.now();
+          playerRef.current?.seekTo(0, true);
+          playerRef.current?.playVideo();
+          setCurrentTime(0);
+        } catch {
+          // Ignore
+        }
       },
     }),
     [handleTogglePlay]
@@ -1117,8 +1284,38 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
               </button>
             </div>
 
-            {/* Secondary Music Immersion Actions (Repeat, Wake Lock, OLED Dim, iOS Guide) */}
+            {/* Secondary Music Immersion Actions (Autoplay, Repeat, Wake Lock, OLED Dim, iOS Guide) */}
             <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+              {onToggleAutoPlay && (
+                <button
+                  type="button"
+                  onClick={onToggleAutoPlay}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    autoPlayEnabled
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-white/[0.06] text-[#969BA8] hover:bg-white/12 hover:text-white'
+                  }`}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {autoPlayEnabled ? 'Autoplay ativo' : 'Autoplay desligado'}
+                </button>
+              )}
+
+              {activePlaylistInfo?.onToggleRepeatPlaylist && (
+                <button
+                  type="button"
+                  onClick={activePlaylistInfo.onToggleRepeatPlaylist}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    activePlaylistInfo.repeatPlaylist
+                      ? 'bg-[#E5484D]/20 text-[#FF8085]'
+                      : 'bg-white/[0.06] text-[#969BA8] hover:bg-white/12 hover:text-white'
+                  }`}
+                >
+                  <Repeat className="h-3.5 w-3.5" />
+                  {activePlaylistInfo.repeatPlaylist ? 'Repetindo playlist' : 'Repetir playlist'}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setRepeatOne((v) => !v)}
@@ -1341,6 +1538,22 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
             {musicMode ? 'Modo música ativo' : 'Modo música'}
           </button>
 
+          {onToggleAutoPlay && (
+            <button
+              type="button"
+              onClick={onToggleAutoPlay}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors sm:min-h-[36px] whitespace-nowrap shrink-0 ${
+                autoPlayEnabled
+                  ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-[#181B22] text-[#969BA8] hover:bg-[#1E222B] hover:text-white'
+              }`}
+              title="Reproduzir automaticamente a próxima música da fila"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {autoPlayEnabled ? 'Próxima automática' : 'Autoplay desligado'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleAutoSkip}
@@ -1399,14 +1612,31 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
               {activePlaylistInfo.index + 1}/{activePlaylistInfo.total}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={activePlaylistInfo.onExit}
-            aria-label="Sair da playlist"
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#D1D5DB] hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {activePlaylistInfo.onToggleRepeatPlaylist && (
+              <button
+                type="button"
+                onClick={activePlaylistInfo.onToggleRepeatPlaylist}
+                title="Repetir playlist ao terminar"
+                className={`inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors ${
+                  activePlaylistInfo.repeatPlaylist
+                    ? 'bg-[#E5484D] text-white'
+                    : 'bg-white/10 text-[#D1D5DB] hover:bg-white/15 hover:text-white'
+                }`}
+              >
+                <Repeat className="h-3 w-3" />
+                {activePlaylistInfo.repeatPlaylist ? 'Loop ativo' : 'Loop'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={activePlaylistInfo.onExit}
+              aria-label="Sair da playlist"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#D1D5DB] hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

@@ -154,6 +154,14 @@ export default function App() {
   const [currentVideo, setCurrentVideo] = useState<VideoItem | null>(null);
   const ytPlayerRef = useRef<YouTubePlayerHandle | null>(null);
   const [lastActiveMedia, setLastActiveMedia] = useState<'youtube' | 'audio'>('youtube');
+  const [autoPlayEnabled, setAutoPlayEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('cronos_autoplay_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
   const [playStack, setPlayStack] = useState<VideoItem[]>([]);
   const [sponsorSegments, setSponsorSegments] = useState<SkipSegment[]>([]);
   const [customSegments, setCustomSegments] = useState<SkipSegment[]>([]);
@@ -178,6 +186,7 @@ export default function App() {
   const [playlistItemsById, setPlaylistItemsById] = useState<Record<string, PlaylistItem[]>>({});
   const [pickerVideo, setPickerVideo] = useState<VideoItem | null>(null);
   const [activePlaylistQueue, setActivePlaylistQueue] = useState<ActivePlaylistQueue | null>(null);
+  const [repeatPlaylist, setRepeatPlaylist] = useState(false);
 
   // Free full-length YouTube movies catalog state
   const [movies, setMovies] = useState<VideoItem[]>([]);
@@ -416,8 +425,26 @@ export default function App() {
     }
   }, [view]);
 
+  const handleToggleAutoPlay = useCallback(() => {
+    setAutoPlayEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('cronos_autoplay_v1', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      showToast(next ? 'Reprodução automática ativada.' : 'Reprodução automática pausada.');
+      return next;
+    });
+  }, [showToast]);
+
   const openVideo = useCallback(
-    async (video: VideoItem, defaultFolder = 'Música', pushCurrentToStack = true) => {
+    async (
+      video: VideoItem,
+      defaultFolder = 'Música',
+      pushCurrentToStack = true,
+      options?: { preserveView?: boolean }
+    ) => {
       handlePauseLocalAudio();
       if (pushCurrentToStack && currentVideo && currentVideo.videoId !== video.videoId) {
         setPlayStack((prev) => [
@@ -426,12 +453,14 @@ export default function App() {
         ].slice(0, 30));
       }
       setCurrentVideo(video);
-      setView('watch');
-      setMobileMenuOpen(false);
+      if (!options?.preserveView) {
+        setView('watch');
+        setMobileMenuOpen(false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
       setSponsorSegments([]);
       setCustomSegments([]);
       setLoadingSegments(true);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
 
       // Load SponsorBlock + custom skip segments in parallel
       const sbPromise = fetch(`/api/sponsorblock?videoId=${encodeURIComponent(video.videoId)}`)
@@ -1747,15 +1776,23 @@ export default function App() {
         }
       }
       const safeStart = Math.max(0, Math.min(ordered.length - 1, startIndex));
+      const targetItem = ordered[safeStart];
       setActivePlaylistQueue({
         playlistId: playlist.id,
         playlistName: playlist.name,
         items: ordered,
         index: safeStart,
       });
-      openVideo(ordered[safeStart], 'Música', false);
+      if (currentVideo && targetItem.videoId === currentVideo.videoId) {
+        setView('watch');
+        setMobileMenuOpen(false);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        ytPlayerRef.current?.restart();
+      } else {
+        openVideo(targetItem, 'Música', false);
+      }
     },
-    [openVideo]
+    [currentVideo, openVideo]
   );
 
   const handlePlayPlaylistFromHome = useCallback(
@@ -1771,7 +1808,7 @@ export default function App() {
     [ensurePlaylistItemsLoaded, handlePlayPlaylist, showToast]
   );
 
-  // Up next queue: follows active custom playlist when set, otherwise search results or history
+  // Up next queue: follows active custom playlist when set, otherwise search results, home mix, or history
   const upNextVideos = useMemo(() => {
     if (activePlaylistQueue) {
       return activePlaylistQueue.items.slice(activePlaylistQueue.index + 1);
@@ -1779,6 +1816,8 @@ export default function App() {
     const activeId = currentVideo?.videoId;
     const fromSearch = searchResults.filter((v) => v.videoId !== activeId);
     if (fromSearch.length > 0) return fromSearch.slice(0, 12);
+    const fromHome = homeRecs.filter((v) => v.videoId !== activeId);
+    if (fromHome.length > 0) return fromHome.slice(0, 12);
     return watchHistory
       .filter((w) => w.videoId !== activeId)
       .slice(0, 10)
@@ -1792,28 +1831,55 @@ export default function App() {
         views: '',
         publishedTime: '',
       }));
-  }, [activePlaylistQueue, currentVideo, searchResults, watchHistory]);
+  }, [activePlaylistQueue, currentVideo, searchResults, homeRecs, watchHistory]);
 
-  const handleNextVideo = useCallback(() => {
-    if (activePlaylistQueue) {
-      const nextIdx = activePlaylistQueue.index + 1;
-      if (nextIdx < activePlaylistQueue.items.length) {
-        setActivePlaylistQueue({ ...activePlaylistQueue, index: nextIdx });
-        openVideo(activePlaylistQueue.items[nextIdx], 'Assistidos', false);
+  const handleNextVideo = useCallback(
+    (fromAutoEnd = false) => {
+      if (activePlaylistQueue) {
+        const nextIdx = activePlaylistQueue.index + 1;
+        if (nextIdx < activePlaylistQueue.items.length) {
+          const nextItem = activePlaylistQueue.items[nextIdx];
+          setActivePlaylistQueue({ ...activePlaylistQueue, index: nextIdx });
+          if (currentVideo && nextItem.videoId === currentVideo.videoId) {
+            ytPlayerRef.current?.restart();
+          } else {
+            openVideo(nextItem, 'Música', false, { preserveView: fromAutoEnd });
+          }
+          return;
+        }
+        if (repeatPlaylist && activePlaylistQueue.items.length > 0) {
+          const firstItem = activePlaylistQueue.items[0];
+          setActivePlaylistQueue({ ...activePlaylistQueue, index: 0 });
+          if (currentVideo && firstItem.videoId === currentVideo.videoId) {
+            ytPlayerRef.current?.restart();
+          } else {
+            openVideo(firstItem, 'Música', false, { preserveView: fromAutoEnd });
+          }
+          return;
+        }
+        if (fromAutoEnd) {
+          showToast('Fim da playlist.');
+        }
+        return;
       }
-      return;
-    }
-    if (upNextVideos.length > 0) {
-      openVideo(upNextVideos[0]);
-    }
-  }, [activePlaylistQueue, upNextVideos, openVideo]);
+      if (upNextVideos.length > 0) {
+        openVideo(upNextVideos[0], 'Música', true, { preserveView: fromAutoEnd });
+      }
+    },
+    [activePlaylistQueue, repeatPlaylist, currentVideo, upNextVideos, openVideo, showToast]
+  );
 
   const handlePrevVideo = useCallback(() => {
     if (activePlaylistQueue) {
       const prevIdx = activePlaylistQueue.index - 1;
       if (prevIdx >= 0) {
+        const prevItem = activePlaylistQueue.items[prevIdx];
         setActivePlaylistQueue({ ...activePlaylistQueue, index: prevIdx });
-        openVideo(activePlaylistQueue.items[prevIdx], 'Assistidos', false);
+        if (currentVideo && prevItem.videoId === currentVideo.videoId) {
+          ytPlayerRef.current?.restart();
+        } else {
+          openVideo(prevItem, 'Música', false);
+        }
       }
       return;
     }
@@ -1822,11 +1888,12 @@ export default function App() {
       setPlayStack(rest);
       openVideo(previous, 'Assistidos', false);
     }
-  }, [activePlaylistQueue, playStack, openVideo]);
+  }, [activePlaylistQueue, currentVideo, playStack, openVideo]);
 
   const handleVideoEnded = useCallback(() => {
-    handleNextVideo();
-  }, [handleNextVideo]);
+    if (!autoPlayEnabled) return;
+    handleNextVideo(true);
+  }, [autoPlayEnabled, handleNextVideo]);
 
   const navItems: Array<{
     id: AppView;
@@ -2368,9 +2435,16 @@ export default function App() {
                     onAddCustomSkip={handleAddCustomSkip}
                     onDeleteCustomSkip={handleDeleteCustomSkip}
                     onVideoEnded={handleVideoEnded}
-                    onNextVideo={handleNextVideo}
+                    onNextVideo={() => handleNextVideo(false)}
                     onPrevVideo={handlePrevVideo}
-                    hasNext={upNextVideos.length > 0}
+                    autoPlayEnabled={autoPlayEnabled}
+                    onToggleAutoPlay={handleToggleAutoPlay}
+                    hasNext={
+                      activePlaylistQueue
+                        ? activePlaylistQueue.index < activePlaylistQueue.items.length - 1 ||
+                          (repeatPlaylist && activePlaylistQueue.items.length > 0)
+                        : upNextVideos.length > 0
+                    }
                     hasPrev={
                       activePlaylistQueue
                         ? activePlaylistQueue.index > 0
@@ -2383,6 +2457,8 @@ export default function App() {
                             name: activePlaylistQueue.playlistName,
                             index: activePlaylistQueue.index,
                             total: activePlaylistQueue.items.length,
+                            repeatPlaylist,
+                            onToggleRepeatPlaylist: () => setRepeatPlaylist((v) => !v),
                             onExit: () => setActivePlaylistQueue(null),
                           }
                         : undefined
