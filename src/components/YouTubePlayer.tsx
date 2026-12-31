@@ -1,8 +1,13 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
   FastForward,
   Folder,
   Headphones,
+  ImageDown,
   Info,
   ListMusic,
   ListPlus,
@@ -143,6 +148,7 @@ interface YouTubePlayerProps {
   onClose?: () => void;
   mediaSessionActive?: boolean;
   onPlaybackStart?: () => void;
+  onOpenLocalAudio?: () => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -178,6 +184,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     onClose,
     mediaSessionActive = true,
     onPlaybackStart,
+    onOpenLocalAudio,
   },
   ref
 ) {
@@ -223,6 +230,10 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   const [dimScreen, setDimScreen] = useState(false);
   const [showIosTips, setShowIosTips] = useState(false);
   const [showMiniVideoInMusicMode, setShowMiniVideoInMusicMode] = useState(false);
+  const [showDownloadModal, setShowDownloadModal] = useState(false);
+  const [downloadingCover, setDownloadingCover] = useState(false);
+  const [coverDownloaded, setCoverDownloaded] = useState(false);
+  const [downloadLinkCopied, setDownloadLinkCopied] = useState(false);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const allSegments = useMemo(() => {
@@ -720,6 +731,65 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     }
   };
 
+  const handleCopyDownloadLink = async () => {
+    const watchUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
+    try {
+      await navigator.clipboard.writeText(watchUrl);
+      setDownloadLinkCopied(true);
+      window.setTimeout(() => setDownloadLinkCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleDownloadCover = async () => {
+    if (downloadingCover) return;
+    setDownloadingCover(true);
+    const candidates = [
+      `https://i.ytimg.com/vi/${video.videoId}/maxresdefault.jpg`,
+      `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
+      video.thumbnail,
+    ].filter(Boolean);
+
+    try {
+      let blob: Blob | null = null;
+      for (const candidate of candidates) {
+        try {
+          const res = await fetch(candidate);
+          if (res.ok) {
+            const b = await res.blob();
+            if (b.size > 1500) {
+              blob = b;
+              break;
+            }
+          }
+        } catch {
+          // Try next resolution candidate
+        }
+      }
+      if (!blob) return;
+
+      const cleanBase =
+        video.title
+          .replace(/[\\/:*?"<>|]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 70) || video.videoId;
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = `${cleanBase}-capa.jpg`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+      setCoverDownloaded(true);
+      window.setTimeout(() => setCoverDownloaded(false), 2500);
+    } finally {
+      setDownloadingCover(false);
+    }
+  };
+
   const handleSaveCustomSkipSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const start = parseTimeInput(skipStartInput);
@@ -1092,6 +1162,15 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
 
               <button
                 type="button"
+                onClick={() => setShowDownloadModal(true)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-white/[0.06] px-3 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-white/12 hover:text-white whitespace-nowrap shrink-0"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Baixar
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowIosTips((v) => !v)}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-white/[0.06] px-3 text-xs font-medium text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white whitespace-nowrap shrink-0"
               >
@@ -1378,6 +1457,16 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
 
           <button
             type="button"
+            onClick={() => setShowDownloadModal(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#181B22] px-3.5 text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#1E222B] whitespace-nowrap shrink-0"
+            title="Opções para baixar e salvar offline"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Baixar
+          </button>
+
+          <button
+            type="button"
             onClick={onToggleFavorite}
             className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               historyEntry?.favorite
@@ -1593,6 +1682,161 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         </div>
       </div>
       </div>
+
+      {/* Download / Offline Save Modal */}
+      {showDownloadModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setShowDownloadModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Baixar música ou vídeo"
+        >
+          <div
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-white/10 bg-[#13151A] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-white/8 px-4 py-3.5 sm:px-5">
+              <div className="flex min-w-0 items-center gap-3">
+                <img
+                  src={video.thumbnail}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-11 w-11 shrink-0 rounded-lg object-cover bg-[#181B22]"
+                />
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-semibold text-[#F4F5F7]">
+                    Baixar e salvar offline
+                  </h2>
+                  <p className="mt-0.5 truncate text-xs text-[#969BA8]">{video.title}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDownloadModal(false)}
+                aria-label="Fechar"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#969BA8] hover:bg-white/8 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 p-4 sm:p-5">
+              <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-[#D1D5DB]">
+                Tanto o <span className="font-medium text-white">TurboScribe</span> quanto o <span className="font-medium text-white">ytsave.to</span> exigem verificação do Cloudflare no navegador e bloqueiam integração automática. Toque abaixo para copiar o link desta faixa e colar lá para baixar o MP3/MP4.
+              </div>
+
+              <div className="grid gap-2">
+                <a
+                  href="https://turboscribe.ai/pt/downloader/youtube/video"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => {
+                    void handleCopyDownloadLink();
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl bg-[#E5484D] px-4 py-2.5 text-left text-xs font-medium text-white transition-colors hover:bg-[#EF5A5F]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ExternalLink className="h-4 w-4 shrink-0" />
+                    <span>
+                      {downloadLinkCopied
+                        ? 'Link copiado! Cole no TurboScribe'
+                        : 'Copiar link e abrir TurboScribe'}
+                    </span>
+                  </span>
+                  <span className="text-[11px] opacity-85">MP3 / MP4</span>
+                </a>
+
+                <a
+                  href="https://app.ytsave.to/pt2/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => {
+                    void handleCopyDownloadLink();
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-white/10 bg-[#181B22] px-4 py-2.5 text-left text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#1E222B]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ExternalLink className="h-4 w-4 shrink-0 text-[#969BA8]" />
+                    <span>
+                      {downloadLinkCopied
+                        ? 'Link copiado! Cole no ytsave.to'
+                        : 'Copiar link e abrir ytsave.to'}
+                    </span>
+                  </span>
+                  <span className="text-[11px] text-[#969BA8]">Alternativo</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadCover}
+                  disabled={downloadingCover}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-white/10 bg-[#181B22] px-4 py-2.5 text-left text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#1E222B] disabled:opacity-60"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ImageDown className="h-4 w-4 text-[#E5484D]" />
+                    {coverDownloaded
+                      ? 'Capa salva em imagem (.jpg)'
+                      : downloadingCover
+                        ? 'Baixando capa...'
+                        : 'Baixar capa da faixa (.jpg)'}
+                  </span>
+                  {coverDownloaded && <Check className="h-4 w-4 text-emerald-400" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCopyDownloadLink}
+                  className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-white/10 bg-[#181B22] px-4 py-2.5 text-left text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#1E222B]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Copy className="h-4 w-4 text-[#969BA8]" />
+                    {downloadLinkCopied ? 'Link copiado!' : 'Copiar link da música / vídeo'}
+                  </span>
+                  {downloadLinkCopied && <Check className="h-4 w-4 text-emerald-400" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl border border-white/10 bg-[#181B22] px-4 py-2.5 text-left text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#1E222B]"
+                >
+                  <Share2 className="h-4 w-4 text-[#969BA8]" />
+                  <span>Compartilhar ou salvar no celular</span>
+                </button>
+
+                {onSaveToPlaylist && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDownloadModal(false);
+                      onSaveToPlaylist();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl border border-white/10 bg-[#181B22] px-4 py-2.5 text-left text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#1E222B]"
+                  >
+                    <ListPlus className="h-4 w-4 text-[#E5484D]" />
+                    <span>Guardar em uma playlist</span>
+                  </button>
+                )}
+
+                {onOpenLocalAudio && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDownloadModal(false);
+                      onOpenLocalAudio();
+                    }}
+                    className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl border border-white/10 bg-[#181B22] px-4 py-2.5 text-left text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#1E222B]"
+                  >
+                    <Headphones className="h-4 w-4 text-[#E5484D]" />
+                    <span>Abrir músicas do aparelho (tela bloqueada)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 });

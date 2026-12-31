@@ -2034,6 +2034,7 @@ export default function App() {
                     onClose={handleCloseYouTube}
                     mediaSessionActive={lastActiveMedia === 'youtube'}
                     onPlaybackStart={handlePauseLocalAudio}
+                    onOpenLocalAudio={isMobileOS ? () => setView('audio') : undefined}
                     onToggleTheater={() => setTheaterMode((v) => !v)}
                     onToggleAutoSkip={() =>
                       handleUpdatePreferences({ autoSkipEnabled: !preferences.autoSkipEnabled })

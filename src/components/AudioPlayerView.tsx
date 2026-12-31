@@ -1,4 +1,5 @@
 import {
+  Download,
   FolderOpen,
   Headphones,
   Pause,
@@ -54,6 +55,21 @@ export function AudioPlayerView({
   onRemoveLocalTrack,
 }: AudioPlayerViewProps) {
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+
+  const handleDownloadTrack = (track: AudioTrack) => {
+    const cleanBase =
+      track.title
+        .replace(/[\\/:*?"<>|]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80) || 'musica-cronosmusic';
+    const link = document.createElement('a');
+    link.href = track.audioUrl;
+    link.download = `${cleanBase}.mp3`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
 
   return (
     <div className="mx-auto w-full max-w-4xl min-w-0">
@@ -172,7 +188,16 @@ export function AudioPlayerView({
                 </button>
               </div>
 
-              <div className="flex w-full items-center justify-end sm:w-auto">
+              <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadTrack(activeTrack)}
+                  aria-label="Baixar música local"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#181B22] px-3 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-[#222631] hover:text-white"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Baixar
+                </button>
                 <select
                   aria-label="Velocidade da música"
                   value={playbackRate}
@@ -248,14 +273,25 @@ export function AudioPlayerView({
                       <p className="truncate text-xs text-[#666C7A]">{track.artist}</p>
                     </div>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveLocalTrack(track.id)}
-                    aria-label={`Remover ${track.title}`}
-                    className="rounded-md p-2.5 text-[#666C7A] hover:bg-white/8 hover:text-[#E5484D]"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadTrack(track)}
+                      aria-label={`Baixar ${track.title}`}
+                      className="rounded-md p-2.5 text-[#969BA8] hover:bg-white/8 hover:text-white"
+                      title="Baixar arquivo de áudio"
+                    >
+                      <Download className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveLocalTrack(track.id)}
+                      aria-label={`Remover ${track.title}`}
+                      className="rounded-md p-2.5 text-[#666C7A] hover:bg-white/8 hover:text-[#E5484D]"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
                 </li>
               );
             })}
