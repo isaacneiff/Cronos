@@ -7,6 +7,7 @@ import {
   History,
   Home,
   ListMusic,
+  Loader2,
   LogOut,
   Menu,
   Pause,
@@ -103,12 +104,27 @@ import {
   type HomeTasteChip,
 } from './lib/musicPrefs';
 
+type SearchFilter = 'relevant' | 'recent' | 'views' | 'live' | 'long';
+
+const SEARCH_FILTERS: Array<{ id: SearchFilter; label: string }> = [
+  { id: 'relevant', label: 'Relevantes' },
+  { id: 'recent', label: 'Mais recentes' },
+  { id: 'views', label: 'Mais vistos' },
+  { id: 'live', label: 'Ao vivo' },
+  { id: 'long', label: 'Longos (+20min)' },
+];
+
 const TOPIC_SHORTCUTS = [
   'MPB',
   'Sertanejo',
   'Pop',
   'Rock',
+  'Rap & Trap',
+  'Pagode & Samba',
+  'Eletrônica',
   'Lo-fi',
+  'Ao vivo',
+  'Acústico',
   'Documentários',
   'Tecnologia',
 ];
@@ -125,9 +141,15 @@ export default function App() {
 
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
+  const [searchFilter, setSearchFilter] = useState<SearchFilter>('relevant');
   const [searchResults, setSearchResults] = useState<VideoItem[]>([]);
+  const [searchNextToken, setSearchNextToken] = useState<string | null>(null);
   const [isSearching, setIsSearching] = useState(false);
+  const [isLoadingMoreSearch, setIsLoadingMoreSearch] = useState(false);
   const [searchError, setSearchError] = useState('');
+  const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchBoxRef = useRef<HTMLFormElement | null>(null);
 
   const [currentVideo, setCurrentVideo] = useState<VideoItem | null>(null);
   const ytPlayerRef = useRef<YouTubePlayerHandle | null>(null);
@@ -160,7 +182,9 @@ export default function App() {
   // Free full-length YouTube movies catalog state
   const [movies, setMovies] = useState<VideoItem[]>([]);
   const [movieQuery, setMovieQuery] = useState('');
+  const [movieNextToken, setMovieNextToken] = useState<string | null>(null);
   const [isLoadingMovies, setIsLoadingMovies] = useState(false);
+  const [isLoadingMoreMovies, setIsLoadingMoreMovies] = useState(false);
   const [movieError, setMovieError] = useState('');
   const moviesBootedRef = useRef(false);
 
@@ -477,10 +501,61 @@ export default function App() {
     [user, watchHistory, currentVideo, showToast, handlePauseLocalAudio]
   );
 
+  // Close autocomplete dropdown when clicking outside the search box
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(event.target as Node)) {
+        setSearchFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+    };
+  }, []);
+
+  // Debounced YouTube autocomplete suggestions
+  useEffect(() => {
+    const clean = searchInput.trim();
+    if (!searchFocused || clean.length < 2 || Boolean(extractYouTubeVideoId(clean))) {
+      setSearchSuggestions([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/youtube/suggest?q=${encodeURIComponent(clean)}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { suggestions?: string[] };
+        if (Array.isArray(data.suggestions)) {
+          setSearchSuggestions(data.suggestions);
+        }
+      } catch {
+        // Ignore aborted or failed suggestion requests
+      }
+    }, 180);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchInput, searchFocused]);
+
   const performSearch = useCallback(
-    async (rawQuery: string, saveToHistory = true) => {
+    async (rawQuery: string, saveToHistory = true, filterOverride?: SearchFilter) => {
       const clean = rawQuery.trim();
       if (!clean) return;
+      const effectiveFilter = filterOverride ?? searchFilter;
+      if (filterOverride) {
+        setSearchFilter(filterOverride);
+      }
+      setSearchFocused(false);
+      setSearchSuggestions([]);
 
       // Support pasting direct YouTube URL or 11-char ID
       const directId = extractYouTubeVideoId(clean);
@@ -525,16 +600,24 @@ export default function App() {
       setMobileMenuOpen(false);
       setActiveQuery(clean);
       setSearchInput(clean);
+      setSearchNextToken(null);
       setIsSearching(true);
       setSearchError('');
 
       try {
-        const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(clean)}`);
-        const data = (await res.json()) as { videos?: VideoItem[]; error?: string };
+        const res = await fetch(
+          `/api/youtube/search?q=${encodeURIComponent(clean)}&filter=${encodeURIComponent(effectiveFilter)}`
+        );
+        const data = (await res.json()) as {
+          videos?: VideoItem[];
+          nextToken?: string | null;
+          error?: string;
+        };
         if (!res.ok || !Array.isArray(data.videos)) {
           throw new Error(data.error || 'Erro ao pesquisar no YouTube.');
         }
         setSearchResults(data.videos);
+        setSearchNextToken(data.nextToken || null);
         if (saveToHistory) {
           await recordSearch(clean, data.videos.length);
         }
@@ -545,12 +628,41 @@ export default function App() {
             : 'Não foi possível carregar resultados agora. Cole um link do YouTube na busca.'
         );
         setSearchResults([]);
+        setSearchNextToken(null);
       } finally {
         setIsSearching(false);
       }
     },
-    [openVideo, recordSearch]
+    [openVideo, recordSearch, searchFilter]
   );
+
+  const loadMoreSearchResults = useCallback(async () => {
+    if (!searchNextToken || isLoadingMoreSearch || isSearching) return;
+    setIsLoadingMoreSearch(true);
+    try {
+      const res = await fetch(
+        `/api/youtube/search?q=${encodeURIComponent(activeQuery)}&filter=${encodeURIComponent(searchFilter)}&token=${encodeURIComponent(searchNextToken)}`
+      );
+      const data = (await res.json()) as {
+        videos?: VideoItem[];
+        nextToken?: string | null;
+        error?: string;
+      };
+      if (!res.ok || !Array.isArray(data.videos)) {
+        throw new Error(data.error || 'Não foi possível carregar mais resultados.');
+      }
+      setSearchResults((prev) => {
+        const seen = new Set(prev.map((v) => v.videoId));
+        const incoming = (data.videos || []).filter((v) => !seen.has(v.videoId));
+        return [...prev, ...incoming];
+      });
+      setSearchNextToken(data.nextToken || null);
+    } catch {
+      showToast('Não foi possível carregar mais resultados agora.');
+    } finally {
+      setIsLoadingMoreSearch(false);
+    }
+  }, [searchNextToken, isLoadingMoreSearch, isSearching, activeQuery, searchFilter, showToast]);
 
   // Handle incoming Web Share Target / App Shortcuts / ?v= deep links on boot
   useEffect(() => {
@@ -708,16 +820,24 @@ export default function App() {
 
   const searchMovies = useCallback(async (queryText: string) => {
     const clean = queryText.trim();
+    setSearchFocused(false);
+    setSearchSuggestions([]);
     setMovieQuery(clean);
+    setMovieNextToken(null);
     setIsLoadingMovies(true);
     setMovieError('');
     try {
       const res = await fetch(`/api/youtube/movies?q=${encodeURIComponent(clean)}`);
-      const data = (await res.json()) as { videos?: VideoItem[]; error?: string };
+      const data = (await res.json()) as {
+        videos?: VideoItem[];
+        nextToken?: string | null;
+        error?: string;
+      };
       if (!res.ok || !Array.isArray(data.videos)) {
         throw new Error(data.error || 'Erro ao buscar filmes gratuitos no YouTube.');
       }
       setMovies(data.videos);
+      setMovieNextToken(data.nextToken || null);
     } catch (err) {
       setMovieError(
         err instanceof Error
@@ -725,10 +845,38 @@ export default function App() {
           : 'Não foi possível carregar os filmes gratuitos agora.'
       );
       setMovies([]);
+      setMovieNextToken(null);
     } finally {
       setIsLoadingMovies(false);
     }
   }, []);
+
+  const loadMoreMovies = useCallback(async () => {
+    if (!movieNextToken || isLoadingMoreMovies || isLoadingMovies) return;
+    setIsLoadingMoreMovies(true);
+    try {
+      const res = await fetch(
+        `/api/youtube/movies?q=${encodeURIComponent(movieQuery)}&token=${encodeURIComponent(movieNextToken)}`
+      );
+      const data = (await res.json()) as {
+        videos?: VideoItem[];
+        nextToken?: string | null;
+      };
+      if (!res.ok || !Array.isArray(data.videos)) {
+        throw new Error('Falha ao carregar mais filmes');
+      }
+      setMovies((prev) => {
+        const seen = new Set(prev.map((m) => m.videoId));
+        const incoming = (data.videos || []).filter((m) => !seen.has(m.videoId));
+        return [...prev, ...incoming];
+      });
+      setMovieNextToken(data.nextToken || null);
+    } catch {
+      showToast('Não foi possível carregar mais filmes agora.');
+    } finally {
+      setIsLoadingMoreMovies(false);
+    }
+  }, [movieNextToken, isLoadingMoreMovies, isLoadingMovies, movieQuery, showToast]);
 
   useEffect(() => {
     if (view === 'movies' && !moviesBootedRef.current) {
@@ -1007,6 +1155,8 @@ export default function App() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setSearchFocused(false);
+    setSearchSuggestions([]);
     if (view === 'movies') {
       const directId = extractYouTubeVideoId(searchInput);
       if (directId) {
@@ -1735,31 +1885,56 @@ export default function App() {
             </button>
           </div>
 
-          <form onSubmit={handleSearchSubmit} className="flex min-w-0 flex-1 max-w-xl">
+          <form
+            ref={searchBoxRef}
+            onSubmit={handleSearchSubmit}
+            className="relative flex min-w-0 flex-1 max-w-xl"
+          >
             <div className="relative flex min-w-0 flex-1 items-center">
               <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#666C7A] sm:h-4 sm:w-4 sm:left-3" />
               <input
                 ref={searchInputRef}
                 type="text"
                 value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
+                onFocus={() => setSearchFocused(true)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setSearchFocused(false);
+                  }
+                }}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setSearchFocused(true);
+                }}
                 placeholder={
                   view === 'movies'
                     ? 'Buscar filme grátis...'
-                    : 'Buscar música ou link...'
+                    : 'Buscar música, artista ou link...'
                 }
-                className="h-8 w-full min-w-0 rounded-lg border border-white/10 bg-[#13151A] pr-7 pl-8 text-[16px] text-[#F4F5F7] placeholder:text-[13px] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25 sm:h-9 sm:rounded-r-none sm:border-r-0 sm:pr-8 sm:pl-9 sm:text-sm sm:placeholder:text-sm"
+                className="h-8 w-full min-w-0 rounded-lg border border-white/10 bg-[#13151A] pr-14 pl-8 text-[16px] text-[#F4F5F7] placeholder:text-[13px] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25 sm:h-9 sm:rounded-r-none sm:border-r-0 sm:pr-8 sm:pl-9 sm:text-sm sm:placeholder:text-sm"
               />
               {searchInput && (
                 <button
                   type="button"
-                  onClick={() => setSearchInput('')}
+                  onClick={() => {
+                    setSearchInput('');
+                    setSearchSuggestions([]);
+                    searchInputRef.current?.focus();
+                  }}
                   aria-label="Limpar busca"
-                  className="absolute right-2 text-[#666C7A] hover:text-white"
+                  className="absolute right-8 text-[#666C7A] hover:text-white sm:right-2"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
+              <button
+                type="submit"
+                disabled={isSearching}
+                aria-label="Executar busca"
+                className="absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-md bg-[#E5484D]/15 text-[#E5484D] transition-colors hover:bg-[#E5484D] hover:text-white sm:hidden"
+              >
+                <Search className="h-3 w-3" />
+              </button>
             </div>
             <button
               type="submit"
@@ -1769,6 +1944,61 @@ export default function App() {
             >
               Buscar
             </button>
+
+            {searchFocused &&
+              (searchSuggestions.length > 0 ||
+                (searchInput.trim().length < 2 && searchHistory.length > 0)) && (
+                <div className="absolute top-full right-0 left-0 z-50 mt-1.5 overflow-hidden rounded-xl border border-white/10 bg-[#13151A] py-1 shadow-2xl">
+                  {searchSuggestions.length > 0 ? (
+                    searchSuggestions.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setSearchFocused(false);
+                          if (view === 'movies') {
+                            moviesBootedRef.current = true;
+                            searchMovies(item);
+                          } else {
+                            performSearch(item, true);
+                          }
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-[#E5E7EB] transition-colors hover:bg-white/[0.06] sm:text-sm"
+                      >
+                        <Search className="h-3.5 w-3.5 shrink-0 text-[#666C7A]" />
+                        <span className="truncate">{item}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <>
+                      <p className="px-3 pt-1.5 pb-1 text-[10px] font-medium tracking-wide text-[#666C7A] uppercase">
+                        Pesquisas recentes
+                      </p>
+                      {searchHistory.slice(0, 6).map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setSearchFocused(false);
+                            if (view === 'movies') {
+                              moviesBootedRef.current = true;
+                              searchMovies(s.query);
+                            } else {
+                              performSearch(s.query, true);
+                            }
+                          }}
+                          className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-[#D1D5DB] transition-colors hover:bg-white/[0.06] sm:text-sm"
+                        >
+                          <History className="h-3.5 w-3.5 shrink-0 text-[#666C7A]" />
+                          <span className="truncate">{s.query}</span>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
           </form>
 
           <div className="flex items-center gap-1 shrink-0 sm:gap-2">
@@ -1971,8 +2201,37 @@ export default function App() {
                 </button>
               </div>
 
+              {/* YouTube Search Filters */}
+              <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-1">
+                <span className="mr-1 shrink-0 text-[11px] font-medium text-[#666C7A]">
+                  Ordenar/Filtrar:
+                </span>
+                {SEARCH_FILTERS.map((f) => {
+                  const active = searchFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setSearchFilter(f.id);
+                        if (activeQuery) {
+                          performSearch(activeQuery, false, f.id);
+                        }
+                      }}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'border-[#E5484D]/50 bg-[#E5484D]/15 text-[#F4F5F7]'
+                          : 'border-white/8 bg-[#13151A] text-[#969BA8] hover:border-white/20 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Section Header */}
-              <div className="mt-5 flex items-baseline justify-between gap-4 border-b border-white/8 pb-3">
+              <div className="mt-4 flex items-baseline justify-between gap-4 border-b border-white/8 pb-3">
                 <h1 className="font-display text-lg font-semibold text-[#F4F5F7] truncate">
                   {activeQuery ? `Resultados para "${activeQuery}"` : 'Explorar músicas e vídeos'}
                 </h1>
@@ -2012,18 +2271,37 @@ export default function App() {
 
               {/* Results Grid */}
               {!isSearching && !searchError && searchResults.length > 0 && (
-                <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {searchResults.map((video) => (
-                    <VideoCard
-                      key={video.videoId}
-                      video={video}
-                      onSelect={(selected) => {
-                        setActivePlaylistQueue(null);
-                        openVideo(selected);
-                      }}
-                    />
-                  ))}
-                </div>
+                <>
+                  <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                    {searchResults.map((video) => (
+                      <VideoCard
+                        key={video.videoId}
+                        video={video}
+                        onSelect={(selected) => {
+                          setActivePlaylistQueue(null);
+                          openVideo(selected);
+                        }}
+                        onSaveToPlaylist={(selected) => setPickerVideo(selected)}
+                      />
+                    ))}
+                  </div>
+
+                  {searchNextToken && (
+                    <div className="mt-8 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={loadMoreSearchResults}
+                        disabled={isLoadingMoreSearch}
+                        className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/10 bg-[#181B22] px-5 text-xs font-semibold text-[#F4F5F7] transition-colors hover:bg-[#222631] disabled:opacity-60"
+                      >
+                        {isLoadingMoreSearch && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {isLoadingMoreSearch
+                          ? 'Carregando mais resultados...'
+                          : 'Carregar mais resultados'}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
 
               {/* Empty Search State */}
@@ -2037,7 +2315,7 @@ export default function App() {
                   </p>
                   <p className="mt-1 text-xs text-[#666C7A]">
                     {activeQuery
-                      ? 'Tente outro termo ou cole diretamente o link do YouTube na barra acima.'
+                      ? 'Tente outro termo, mude o filtro acima ou cole o link do YouTube.'
                       : 'Sua música atual continua tocando enquanto você pesquisa ou troca de faixa.'}
                   </p>
                 </div>
@@ -2171,12 +2449,16 @@ export default function App() {
               movies={movies}
               activeQuery={movieQuery}
               isLoading={isLoadingMovies}
+              isLoadingMore={isLoadingMoreMovies}
+              hasMore={Boolean(movieNextToken)}
               error={movieError}
               onSearch={searchMovies}
+              onLoadMore={loadMoreMovies}
               onSelectMovie={(video) => {
                 setActivePlaylistQueue(null);
                 openVideo(video, 'Filmes');
               }}
+              onSaveToPlaylist={(video) => setPickerVideo(video)}
             />
           )}
 

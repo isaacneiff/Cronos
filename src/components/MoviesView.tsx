@@ -1,4 +1,4 @@
-import { Search } from 'lucide-react';
+import { Loader2, Search } from 'lucide-react';
 import type { VideoItem } from '../types';
 import { VideoCard } from './VideoCard';
 
@@ -19,18 +19,26 @@ interface MoviesViewProps {
   movies: VideoItem[];
   activeQuery: string;
   isLoading: boolean;
+  isLoadingMore?: boolean;
+  hasMore?: boolean;
   error: string;
   onSearch: (query: string) => void;
+  onLoadMore?: () => void;
   onSelectMovie: (video: VideoItem) => void;
+  onSaveToPlaylist?: (video: VideoItem) => void;
 }
 
 export function MoviesView({
   movies,
   activeQuery,
   isLoading,
+  isLoadingMore = false,
+  hasMore = false,
   error,
   onSearch,
+  onLoadMore,
   onSelectMovie,
+  onSaveToPlaylist,
 }: MoviesViewProps) {
   return (
     <div className="mx-auto w-full max-w-[1400px]">
@@ -98,11 +106,32 @@ export function MoviesView({
       )}
 
       {!isLoading && !error && movies.length > 0 && (
-        <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {movies.map((movie) => (
-            <VideoCard key={movie.videoId} video={movie} onSelect={onSelectMovie} />
-          ))}
-        </div>
+        <>
+          <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {movies.map((movie) => (
+              <VideoCard
+                key={movie.videoId}
+                video={movie}
+                onSelect={onSelectMovie}
+                onSaveToPlaylist={onSaveToPlaylist}
+              />
+            ))}
+          </div>
+
+          {hasMore && onLoadMore && (
+            <div className="mt-8 flex justify-center">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                disabled={isLoadingMore}
+                className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/10 bg-[#181B22] px-5 text-xs font-semibold text-[#F4F5F7] transition-colors hover:bg-[#222631] disabled:opacity-60"
+              >
+                {isLoadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {isLoadingMore ? 'Carregando mais filmes...' : 'Carregar mais filmes'}
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {!isLoading && !error && movies.length === 0 && (
@@ -119,3 +148,4 @@ export function MoviesView({
     </div>
   );
 }
+

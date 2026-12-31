@@ -29,8 +29,26 @@ export interface SkipSegment {
   label: string;
   source: 'sponsorblock' | 'custom';
 }
-const searchCache = new Map<string, { expires: number; data: VideoResult[]; source: string }>();
+export type SearchFilter = 'relevant' | 'recent' | 'views' | 'live' | 'long';
+
+const SEARCH_FILTER_SP: Record<SearchFilter, string> = {
+  relevant: 'EgIQAQ%3D%3D',
+  recent: 'CAISAhAB',
+  views: 'CAMSAhAB',
+  live: 'EgJAAQ%3D%3D',
+  long: 'EgIYAg%3D%3D',
+};
+
+interface SearchPagePayload {
+  videos: VideoResult[];
+  nextToken: string;
+  source: string;
+}
+
+const searchCache = new Map<string, { expires: number; data: SearchPagePayload }>();
+const suggestCache = new Map<string, { expires: number; data: string[] }>();
 const sponsorCache = new Map<string, { expires: number; data: SkipSegment[] }>();
+let cachedInnerTubeKey: { key: string; expires: number } | null = null;
 
 function jsonResponse(body: unknown, status = 200, cacheControl = 'no-store'): Response {
   return new Response(JSON.stringify(body), {
@@ -124,10 +142,11 @@ function extractBalancedJsonObject(source: string, marker: string): string | nul
 function extractVideosFromYtInitialData(
   data: unknown,
   options?: { freeMoviesOnly?: boolean }
-): VideoResult[] {
+): { videos: VideoResult[]; nextToken: string } {
   const results: VideoResult[] = [];
   const seen = new Set<string>();
   const freeMoviesOnly = Boolean(options?.freeMoviesOnly);
+  let nextToken = '';
 
   function readRuns(obj: unknown): string {
     if (!obj || typeof obj !== 'object') return '';
@@ -189,8 +208,51 @@ function extractVideosFromYtInitialData(
     return false;
   }
 
+  function pushVideoRenderer(vr: Record<string, unknown>) {
+    if (results.length >= 48) return;
+    const videoId = typeof vr.videoId === 'string' ? vr.videoId : '';
+    if (!VIDEO_ID_REGEX.test(videoId) || seen.has(videoId)) return;
+
+    const title = readRuns(vr.title).trim();
+    if (!title) return;
+
+    const channelName = (
+      readRuns(vr.ownerText) ||
+      readRuns(vr.longBylineText) ||
+      readRuns(vr.shortBylineText) ||
+      'Canal do YouTube'
+    ).trim();
+    const duration = readRuns(vr.lengthText).trim();
+    const durationSeconds = parseDurationToSeconds(duration);
+    const views = (readRuns(vr.shortViewCountText) || readRuns(vr.viewCountText)).trim();
+    const publishedTime = readRuns(vr.publishedTimeText).trim();
+
+    const thumbs =
+      vr.thumbnail && typeof vr.thumbnail === 'object'
+        ? (vr.thumbnail as { thumbnails?: Array<{ url?: string }> }).thumbnails
+        : undefined;
+    const bestThumb =
+      Array.isArray(thumbs) && thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : undefined;
+
+    if (freeMoviesOnly) {
+      if (hasPaidBadgeOrPrice(vr)) return;
+      if (isLikelyTrailerOrClip(title, durationSeconds)) return;
+    }
+    seen.add(videoId);
+    results.push({
+      videoId,
+      title: title.slice(0, 200),
+      channelName: channelName.slice(0, 120),
+      thumbnail: safeThumbnailUrl(videoId, bestThumb),
+      duration: duration.slice(0, 20) || 'Ao vivo',
+      durationSeconds,
+      views: views.slice(0, 40),
+      publishedTime: publishedTime.slice(0, 40),
+    });
+  }
+
   function walk(node: unknown): void {
-    if (!node || typeof node !== 'object' || results.length >= 24) return;
+    if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
       for (const item of node) walk(item);
       return;
@@ -200,58 +262,50 @@ function extractVideosFromYtInitialData(
       return;
     }
 
-    if (obj.videoRenderer && typeof obj.videoRenderer === 'object') {
-      const vr = obj.videoRenderer as Record<string, unknown>;
-      const videoId = typeof vr.videoId === 'string' ? vr.videoId : '';
-      if (VIDEO_ID_REGEX.test(videoId) && !seen.has(videoId)) {
-        const title = readRuns(vr.title).trim();
-        const channelName = (
-          readRuns(vr.ownerText) ||
-          readRuns(vr.longBylineText) ||
-          'Canal do YouTube'
-        ).trim();
-        const duration = readRuns(vr.lengthText).trim();
-        const durationSeconds = parseDurationToSeconds(duration);
-        const views = (readRuns(vr.shortViewCountText) || readRuns(vr.viewCountText)).trim();
-        const publishedTime = readRuns(vr.publishedTimeText).trim();
-
-        const thumbs =
-          vr.thumbnail && typeof vr.thumbnail === 'object'
-            ? (vr.thumbnail as { thumbnails?: Array<{ url?: string }> }).thumbnails
-            : undefined;
-        const bestThumb =
-          Array.isArray(thumbs) && thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : undefined;
-
-        if (title) {
-          if (freeMoviesOnly) {
-            if (hasPaidBadgeOrPrice(vr)) return;
-            if (isLikelyTrailerOrClip(title, durationSeconds)) return;
-          }
-          seen.add(videoId);
-          results.push({
-            videoId,
-            title: title.slice(0, 200),
-            channelName: channelName.slice(0, 120),
-            thumbnail: safeThumbnailUrl(videoId, bestThumb),
-            duration: duration.slice(0, 20) || 'Ao vivo',
-            durationSeconds,
-            views: views.slice(0, 40),
-            publishedTime: publishedTime.slice(0, 40),
-          });
-        }
+    if (obj.continuationItemRenderer && typeof obj.continuationItemRenderer === 'object') {
+      const ci = obj.continuationItemRenderer as {
+        continuationEndpoint?: { continuationCommand?: { token?: string } };
+      };
+      const tok = ci.continuationEndpoint?.continuationCommand?.token;
+      if (typeof tok === 'string' && tok && !nextToken) {
+        nextToken = tok;
       }
+      return;
+    }
+
+    if (obj.videoRenderer && typeof obj.videoRenderer === 'object') {
+      pushVideoRenderer(obj.videoRenderer as Record<string, unknown>);
+      return;
+    }
+
+    if (obj.compactVideoRenderer && typeof obj.compactVideoRenderer === 'object') {
+      pushVideoRenderer(obj.compactVideoRenderer as Record<string, unknown>);
+      return;
+    }
+
+    if (obj.gridVideoRenderer && typeof obj.gridVideoRenderer === 'object') {
+      pushVideoRenderer(obj.gridVideoRenderer as Record<string, unknown>);
       return;
     }
 
     for (const key of Object.keys(obj)) {
       if (
         key === 'contents' ||
+        key === 'items' ||
         key === 'twoColumnSearchResultsRenderer' ||
         key === 'primaryContents' ||
         key === 'sectionListRenderer' ||
         key === 'itemSectionRenderer' ||
+        key === 'shelfRenderer' ||
+        key === 'verticalListRenderer' ||
+        key === 'horizontalListRenderer' ||
+        key === 'gridRenderer' ||
         key === 'richGridRenderer' ||
         key === 'richItemRenderer' ||
+        key === 'onResponseReceivedCommands' ||
+        key === 'appendContinuationItemsAction' ||
+        key === 'reloadContinuationItemsCommand' ||
+        key === 'continuationItems' ||
         key === 'content'
       ) {
         walk(obj[key]);
@@ -260,28 +314,91 @@ function extractVideosFromYtInitialData(
   }
 
   walk(data);
-  return results;
+  return { videos: results, nextToken };
+}
+
+const YT_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  Cookie: 'SOCS=CAESHAgBEhJnd3NfMjAyNDAxMTAtMF9SQzIaAmVuIAEaBgiA_LCsBg; PREF=f4=4000000&hl=pt&gl=BR',
+};
+
+async function getInnerTubeApiKey(): Promise<string> {
+  if (cachedInnerTubeKey && cachedInnerTubeKey.expires > Date.now()) {
+    return cachedInnerTubeKey.key;
+  }
+  const response = await fetch('https://www.youtube.com/?hl=pt&gl=BR', {
+    headers: YT_HEADERS,
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!response.ok) throw new Error(`YouTube home HTTP ${response.status}`);
+  const html = await response.text();
+  const key = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
+  if (!key) throw new Error('Missing INNERTUBE_API_KEY');
+  cachedInnerTubeKey = { key, expires: Date.now() + 60 * 60 * 1000 };
+  return key;
+}
+
+async function searchYouTubeContinuation(
+  continuationToken: string,
+  options?: { freeMoviesOnly?: boolean }
+): Promise<{ videos: VideoResult[]; nextToken: string }> {
+  const apiKey = await getInnerTubeApiKey();
+  const response = await fetch(
+    `https://www.youtube.com/youtubei/v1/search?key=${encodeURIComponent(apiKey)}&prettyPrint=false`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': YT_HEADERS['User-Agent'],
+        'Accept-Language': YT_HEADERS['Accept-Language'],
+        Origin: 'https://www.youtube.com',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20240726.00.00',
+            hl: 'pt',
+            gl: 'BR',
+          },
+        },
+        continuation: continuationToken,
+      }),
+      signal: AbortSignal.timeout(8000),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`YouTube continuation HTTP ${response.status}`);
+  }
+  const data = (await response.json()) as unknown;
+  return extractVideosFromYtInitialData(data, options);
 }
 
 async function searchYouTubeHtml(
   query: string,
-  options?: { freeMoviesOnly?: boolean }
-): Promise<VideoResult[]> {
-  const spParam = options?.freeMoviesOnly ? '&sp=EgIYAg%3D%3D' : '';
+  options?: { freeMoviesOnly?: boolean; filter?: SearchFilter }
+): Promise<{ videos: VideoResult[]; nextToken: string }> {
+  const spCode = options?.freeMoviesOnly
+    ? SEARCH_FILTER_SP.long
+    : SEARCH_FILTER_SP[options?.filter || 'relevant'];
+  const spParam = spCode ? `&sp=${spCode}` : '';
   const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=pt&gl=BR${spParam}`;
   const response = await fetch(url, {
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-      'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    },
+    headers: YT_HEADERS,
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) {
     throw new Error(`YouTube HTTP ${response.status}`);
   }
   const html = await response.text();
+  const keyMatch = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
+  if (keyMatch) {
+    cachedInnerTubeKey = { key: keyMatch, expires: Date.now() + 60 * 60 * 1000 };
+  }
+
   const jsonText =
     extractBalancedJsonObject(html, 'var ytInitialData =') ||
     extractBalancedJsonObject(html, 'window["ytInitialData"] =') ||
@@ -458,7 +575,71 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     return jsonResponse({ ok: true });
   }
 
+  if (pathname === '/api/youtube/suggest') {
+    const rawQuery = (url.searchParams.get('q') || '').trim().slice(0, 100);
+    if (rawQuery.length < 2) {
+      return jsonResponse({ query: rawQuery, suggestions: [] }, 200, 'public, max-age=120');
+    }
+    const cacheKey = rawQuery.toLowerCase();
+    const cached = suggestCache.get(cacheKey);
+    if (cached && cached.expires > Date.now()) {
+      return jsonResponse({ query: rawQuery, suggestions: cached.data }, 200, 'public, max-age=300');
+    }
+    try {
+      const suggestUrl = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=pt&gl=BR&q=${encodeURIComponent(rawQuery)}`;
+      const res = await fetch(suggestUrl, { signal: AbortSignal.timeout(3500) });
+      if (!res.ok) throw new Error(`Suggest HTTP ${res.status}`);
+      const payload = (await res.json()) as unknown;
+      const list =
+        Array.isArray(payload) && Array.isArray(payload[1])
+          ? payload[1]
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().slice(0, 100))
+              .slice(0, 8)
+          : [];
+      suggestCache.set(cacheKey, { expires: Date.now() + 5 * 60 * 1000, data: list });
+      return jsonResponse({ query: rawQuery, suggestions: list }, 200, 'public, max-age=300');
+    } catch {
+      return jsonResponse({ query: rawQuery, suggestions: [] }, 200);
+    }
+  }
+
   if (pathname === '/api/youtube/search') {
+    const token = (url.searchParams.get('token') || '').trim();
+    const rawFilter = (url.searchParams.get('filter') || 'relevant').trim();
+    const filter: SearchFilter =
+      rawFilter === 'recent' || rawFilter === 'views' || rawFilter === 'live' || rawFilter === 'long'
+        ? rawFilter
+        : 'relevant';
+
+    if (token) {
+      if (token.length < 16 || token.length > 2048) {
+        return jsonResponse({ error: 'Token de paginação inválido.', videos: [], nextToken: '' }, 400);
+      }
+      const tokenCacheKey = `tok::${token}`;
+      const cachedPage = searchCache.get(tokenCacheKey);
+      if (cachedPage && cachedPage.expires > Date.now()) {
+        return jsonResponse(cachedPage.data, 200, 'public, max-age=120, s-maxage=300');
+      }
+      try {
+        const page = await searchYouTubeContinuation(token);
+        const payload: SearchPagePayload = {
+          videos: page.videos,
+          nextToken: page.nextToken,
+          source: 'youtube',
+        };
+        if (payload.videos.length > 0) {
+          searchCache.set(tokenCacheKey, { expires: Date.now() + 5 * 60 * 1000, data: payload });
+        }
+        return jsonResponse(payload, 200, 'public, max-age=120, s-maxage=300');
+      } catch {
+        return jsonResponse(
+          { error: 'Não foi possível carregar mais resultados agora.', videos: [], nextToken: '' },
+          502
+        );
+      }
+    }
+
     const rawQuery = (url.searchParams.get('q') || '').trim();
     if (!rawQuery || rawQuery.length > 160) {
       return jsonResponse(
@@ -467,28 +648,58 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       );
     }
 
-    const cacheKey = rawQuery.toLowerCase();
+    const cacheKey = `${filter}::${rawQuery.toLowerCase()}`;
     const cached = searchCache.get(cacheKey);
     if (cached && cached.expires > Date.now()) {
       return jsonResponse(
-        { query: rawQuery, videos: cached.data, source: cached.source },
+        {
+          query: rawQuery,
+          filter,
+          videos: cached.data.videos,
+          nextToken: cached.data.nextToken,
+          source: cached.data.source,
+        },
         200,
         'public, max-age=120, s-maxage=300'
       );
     }
 
     try {
-      let videos = await searchYouTubeHtml(rawQuery);
+      const page1 = await searchYouTubeHtml(rawQuery, { filter });
+      let videos = page1.videos;
+      let nextToken = page1.nextToken;
       let source = 'youtube';
+
+      // If page 1 returned fewer than 16 results and continuation exists, pull page 2 immediately
+      if (videos.length > 0 && videos.length < 16 && nextToken) {
+        try {
+          const page2 = await searchYouTubeContinuation(nextToken);
+          const seen = new Set(videos.map((v) => v.videoId));
+          for (const v of page2.videos) {
+            if (!seen.has(v.videoId)) {
+              seen.add(v.videoId);
+              videos.push(v);
+            }
+          }
+          nextToken = page2.nextToken;
+        } catch {
+          // Keep page 1 results if continuation fails
+        }
+      }
+
       if (videos.length === 0) {
         videos = await searchYouTubeFallback(rawQuery);
+        nextToken = '';
         source = 'fallback';
       }
       if (videos.length > 0) {
-        searchCache.set(cacheKey, { expires: Date.now() + 5 * 60 * 1000, data: videos, source });
+        searchCache.set(cacheKey, {
+          expires: Date.now() + 5 * 60 * 1000,
+          data: { videos, nextToken, source },
+        });
       }
       return jsonResponse(
-        { query: rawQuery, videos, source },
+        { query: rawQuery, filter, videos, nextToken, source },
         200,
         'public, max-age=120, s-maxage=300'
       );
@@ -497,11 +708,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       if (fallback.length > 0) {
         searchCache.set(cacheKey, {
           expires: Date.now() + 5 * 60 * 1000,
-          data: fallback,
-          source: 'fallback',
+          data: { videos: fallback, nextToken: '', source: 'fallback' },
         });
         return jsonResponse(
-          { query: rawQuery, videos: fallback, source: 'fallback' },
+          { query: rawQuery, filter, videos: fallback, nextToken: '', source: 'fallback' },
           200,
           'public, max-age=120, s-maxage=300'
         );
@@ -511,6 +721,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           error:
             'Não foi possível buscar no YouTube agora. Tente novamente ou cole o link direto do vídeo.',
           videos: [],
+          nextToken: '',
         },
         502
       );
@@ -574,6 +785,26 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   }
 
   if (pathname === '/api/youtube/movies') {
+    const token = (url.searchParams.get('token') || '').trim();
+    if (token) {
+      if (token.length < 16 || token.length > 2048) {
+        return jsonResponse({ error: 'Token inválido.', videos: [], nextToken: '' }, 400);
+      }
+      try {
+        const page = await searchYouTubeContinuation(token, { freeMoviesOnly: true });
+        return jsonResponse(
+          { videos: page.videos, nextToken: page.nextToken, source: 'youtube' },
+          200,
+          'public, max-age=180, s-maxage=300'
+        );
+      } catch {
+        return jsonResponse(
+          { error: 'Não foi possível carregar mais filmes agora.', videos: [], nextToken: '' },
+          502
+        );
+      }
+    }
+
     const rawQuery = (url.searchParams.get('q') || '').trim();
     if (rawQuery.length > 120) {
       return jsonResponse({ error: 'Termo de busca muito longo (máx. 120 caracteres).' }, 400);
@@ -589,25 +820,54 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     const cached = searchCache.get(cacheKey);
     if (cached && cached.expires > Date.now()) {
       return jsonResponse(
-        { query: rawQuery, effectiveQuery, videos: cached.data, source: cached.source },
+        {
+          query: rawQuery,
+          effectiveQuery,
+          videos: cached.data.videos,
+          nextToken: cached.data.nextToken,
+          source: cached.data.source,
+        },
         200,
         'public, max-age=180, s-maxage=300'
       );
     }
 
     try {
-      let videos = await searchYouTubeHtml(effectiveQuery, { freeMoviesOnly: true });
+      const page1 = await searchYouTubeHtml(effectiveQuery, { freeMoviesOnly: true });
+      let videos = page1.videos;
+      let nextToken = page1.nextToken;
       let source = 'youtube';
+
+      if (videos.length < 10 && nextToken) {
+        try {
+          const page2 = await searchYouTubeContinuation(nextToken, { freeMoviesOnly: true });
+          const seen = new Set(videos.map((v) => v.videoId));
+          for (const v of page2.videos) {
+            if (!seen.has(v.videoId)) {
+              seen.add(v.videoId);
+              videos.push(v);
+            }
+          }
+          nextToken = page2.nextToken;
+        } catch {
+          // Keep page 1 movies
+        }
+      }
+
       if (videos.length === 0) {
         const rawFallback = await searchYouTubeFallback(effectiveQuery);
         videos = rawFallback.filter((v) => v.durationSeconds === 0 || v.durationSeconds >= 25 * 60);
+        nextToken = '';
         source = 'fallback';
       }
       if (videos.length > 0) {
-        searchCache.set(cacheKey, { expires: Date.now() + 5 * 60 * 1000, data: videos, source });
+        searchCache.set(cacheKey, {
+          expires: Date.now() + 5 * 60 * 1000,
+          data: { videos, nextToken, source },
+        });
       }
       return jsonResponse(
-        { query: rawQuery, effectiveQuery, videos, source },
+        { query: rawQuery, effectiveQuery, videos, nextToken, source },
         200,
         'public, max-age=180, s-maxage=300'
       );
@@ -619,11 +879,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       if (filtered.length > 0) {
         searchCache.set(cacheKey, {
           expires: Date.now() + 5 * 60 * 1000,
-          data: filtered,
-          source: 'fallback',
+          data: { videos: filtered, nextToken: '', source: 'fallback' },
         });
         return jsonResponse(
-          { query: rawQuery, effectiveQuery, videos: filtered, source: 'fallback' },
+          { query: rawQuery, effectiveQuery, videos: filtered, nextToken: '', source: 'fallback' },
           200,
           'public, max-age=180, s-maxage=300'
         );
@@ -632,6 +891,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         {
           error: 'Não foi possível buscar filmes gratuitos no YouTube agora. Tente novamente.',
           videos: [],
+          nextToken: '',
         },
         502
       );

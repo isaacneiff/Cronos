@@ -1,14 +1,15 @@
 import { useState } from 'react';
-import { Play } from 'lucide-react';
+import { ListPlus, Play } from 'lucide-react';
 import type { VideoItem } from '../types';
 
 interface VideoCardProps {
   video: VideoItem;
   onSelect: (video: VideoItem) => void;
+  onSaveToPlaylist?: (video: VideoItem) => void;
   compact?: boolean;
 }
 
-export function VideoCard({ video, onSelect, compact = false }: VideoCardProps) {
+export function VideoCard({ video, onSelect, onSaveToPlaylist, compact = false }: VideoCardProps) {
   const [imgError, setImgError] = useState(false);
 
   if (compact) {
@@ -55,40 +56,45 @@ export function VideoCard({ video, onSelect, compact = false }: VideoCardProps) 
   }
 
   return (
-    <button
-      type="button"
-      onClick={() => onSelect(video)}
-      className="group flex h-full flex-col text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E5484D]"
-    >
-      <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-[#181B22]">
-        {!imgError ? (
-          <img
-            src={video.thumbnail}
-            alt={video.title}
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            onError={() => setImgError(true)}
-            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.025]"
-          />
-        ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#1C2029] to-[#111318] p-4">
-            <Play className="h-7 w-7 text-[#666C7A]" />
-            <span className="line-clamp-1 text-xs text-[#969BA8]">{video.channelName}</span>
-          </div>
-        )}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
-        {video.duration && (
-          <span className="absolute right-2 bottom-2 rounded bg-black/85 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums">
-            {video.duration}
-          </span>
-        )}
-      </div>
+    <div className="group flex h-full flex-col">
+      <button
+        type="button"
+        onClick={() => onSelect(video)}
+        className="flex flex-1 flex-col text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E5484D]"
+      >
+        <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-[#181B22]">
+          {!imgError ? (
+            <img
+              src={video.thumbnail}
+              alt={video.title}
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              onError={() => setImgError(true)}
+              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.025]"
+            />
+          ) : (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#1C2029] to-[#111318] p-4">
+              <Play className="h-7 w-7 text-[#666C7A]" />
+              <span className="line-clamp-1 text-xs text-[#969BA8]">{video.channelName}</span>
+            </div>
+          )}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
+          {video.duration && (
+            <span className="absolute right-2 bottom-2 rounded bg-black/85 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums">
+              {video.duration}
+            </span>
+          )}
+        </div>
 
-      <div className="mt-3 flex flex-1 flex-col">
-        <h3 className="line-clamp-2 font-display text-[15px] leading-snug font-semibold text-[#F4F5F7] transition-colors group-hover:text-white">
-          {video.title}
-        </h3>
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-[#969BA8]">
+        <div className="mt-3 flex flex-1 flex-col">
+          <h3 className="line-clamp-2 font-display text-[15px] leading-snug font-semibold text-[#F4F5F7] transition-colors group-hover:text-white">
+            {video.title}
+          </h3>
+        </div>
+      </button>
+
+      <div className="mt-1.5 flex items-center justify-between gap-2">
+        <div className="min-w-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-[#969BA8]">
           <span className="truncate">{video.channelName}</span>
           {video.views && (
             <>
@@ -107,7 +113,21 @@ export function VideoCard({ video, onSelect, compact = false }: VideoCardProps) 
             </>
           )}
         </div>
+
+        {onSaveToPlaylist && (
+          <button
+            type="button"
+            onClick={() => onSaveToPlaylist(video)}
+            title="Adicionar à playlist"
+            aria-label={`Adicionar ${video.title} à playlist`}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[#181B22] px-2 text-[11px] font-medium text-[#969BA8] transition-colors hover:bg-[#222631] hover:text-white"
+          >
+            <ListPlus className="h-3.5 w-3.5" />
+            <span className="sr-only sm:not-sr-only">Playlist</span>
+          </button>
+        )}
       </div>
-    </button>
+    </div>
   );
 }
+
