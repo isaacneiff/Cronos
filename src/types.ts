@@ -101,7 +101,7 @@ export interface MovieHistoryItem {
   watchedAtMs: number;
 }
 
-export type AppView = 'explore' | 'movies' | 'watch' | 'watch-movie' | 'history' | 'settings';
+export type AppView = 'explore' | 'movies' | 'redecanais' | 'watch' | 'watch-movie' | 'history' | 'settings';
 
 export const DEFAULT_FOLDERS = [
   'Assistidos',
