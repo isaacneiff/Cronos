@@ -13,9 +13,6 @@ import {
 } from 'lucide-react';
 import type {
   AppView,
-  MovieDetail,
-  MovieHistoryItem,
-  MovieItem,
   SearchHistoryItem,
   SkipCategory,
   SkipSegment,
@@ -32,41 +29,33 @@ import {
   testConnection,
 } from './lib/firebase';
 import {
-  clearAllMovieHistory,
   clearAllSearchHistory,
   clearAllWatchHistory,
   createCustomSkip,
   deleteCustomSkip,
-  deleteMovieHistoryEntry,
   deleteSearchHistoryEntry,
   deleteWatchHistoryEntry,
   fetchCustomSkipsForVideo,
-  fetchMovieHistory,
   fetchSearchHistory,
   fetchUserPreferences,
   fetchWatchHistory,
   loadLocalCustomSkips,
-  loadLocalMovieHistory,
   loadLocalPreferences,
   loadLocalSearchHistory,
   loadLocalWatchHistory,
   persistUserPreferences,
   saveLocalCustomSkips,
-  saveLocalMovieHistory,
   saveLocalPreferences,
   saveLocalSearchHistory,
   saveLocalWatchHistory,
   togglePinSearchHistory,
-  updateMovieHistoryEntry,
   updateWatchHistoryEntry,
-  upsertMovieHistoryEntry,
   upsertSearchHistoryEntry,
   upsertWatchHistoryEntry,
 } from './lib/storage';
 import {
   extractYouTubeVideoId,
   formatSavedDuration,
-  makeSafeMovieId,
   makeSafeSearchId,
   makeSafeWatchId,
 } from './lib/validation';
@@ -77,7 +66,6 @@ import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineBanner } from './components/OfflineBanner';
 import { MoviesView } from './components/MoviesView';
-import { MoviePlayer } from './components/MoviePlayer';
 
 const TOPIC_SHORTCUTS = [
   'Documentários',
@@ -112,16 +100,13 @@ export default function App() {
 
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
-  const [movieHistory, setMovieHistory] = useState<MovieHistoryItem[]>([]);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>([]);
 
-  // Public-domain movie catalog state (Internet Archive provider)
-  const [movies, setMovies] = useState<MovieItem[]>([]);
+  // Free YouTube movies tab state
+  const [movies, setMovies] = useState<VideoItem[]>([]);
   const [movieQuery, setMovieQuery] = useState('');
   const [isLoadingMovies, setIsLoadingMovies] = useState(false);
   const [movieError, setMovieError] = useState('');
-  const [currentMovie, setCurrentMovie] = useState<MovieDetail | null>(null);
-  const [loadingMovieDetail, setLoadingMovieDetail] = useState(false);
   const moviesBootedRef = useRef(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -156,16 +141,14 @@ export default function App() {
     async function hydrate() {
       if (user) {
         try {
-          const [prefs, watches, moviesList, searches] = await Promise.all([
+          const [prefs, watches, searches] = await Promise.all([
             fetchUserPreferences(user.uid),
             fetchWatchHistory(user.uid),
-            fetchMovieHistory(user.uid),
             fetchSearchHistory(user.uid),
           ]);
           if (cancelled) return;
           setPreferences(prefs);
           setWatchHistory(watches);
-          setMovieHistory(moviesList);
           setSearchHistory(searches);
         } catch (err) {
           if (cancelled) return;
@@ -176,13 +159,11 @@ export default function App() {
           }
           setPreferences(loadLocalPreferences());
           setWatchHistory(loadLocalWatchHistory());
-          setMovieHistory(loadLocalMovieHistory());
           setSearchHistory(loadLocalSearchHistory());
         }
       } else {
         setPreferences(loadLocalPreferences());
         setWatchHistory(loadLocalWatchHistory());
-        setMovieHistory(loadLocalMovieHistory());
         setSearchHistory(loadLocalSearchHistory());
       }
     }
@@ -249,7 +230,7 @@ export default function App() {
   );
 
   const openVideo = useCallback(
-    async (video: VideoItem) => {
+    async (video: VideoItem, defaultFolder = 'Assistidos') => {
       setCurrentVideo(video);
       setView('watch');
       setMobileMenuOpen(false);
@@ -277,7 +258,8 @@ export default function App() {
       if (user) {
         try {
           const existing = watchHistory.find((w) => w.videoId === video.videoId);
-          const saved = await upsertWatchHistoryEntry(user.uid, video, existing);
+          const seed = existing || ({ folder: defaultFolder } as WatchHistoryItem);
+          const saved = await upsertWatchHistoryEntry(user.uid, video, seed);
           setWatchHistory((prev) => [saved, ...prev.filter((w) => w.videoId !== video.videoId)]);
         } catch (err) {
           if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
@@ -304,7 +286,7 @@ export default function App() {
                 thumbnail: video.thumbnail,
                 duration: video.duration,
                 durationSeconds: video.durationSeconds,
-                folder: 'Assistidos',
+                folder: defaultFolder,
                 note: '',
                 favorite: false,
                 watchCount: 1,
@@ -436,15 +418,17 @@ export default function App() {
     setIsLoadingMovies(true);
     setMovieError('');
     try {
-      const res = await fetch(`/api/movies/search?q=${encodeURIComponent(clean)}`);
-      const data = (await res.json()) as { movies?: MovieItem[]; error?: string };
-      if (!res.ok || !Array.isArray(data.movies)) {
-        throw new Error(data.error || 'Erro ao buscar filmes.');
+      const res = await fetch(`/api/youtube/movies?q=${encodeURIComponent(clean)}`);
+      const data = (await res.json()) as { videos?: VideoItem[]; error?: string };
+      if (!res.ok || !Array.isArray(data.videos)) {
+        throw new Error(data.error || 'Erro ao buscar filmes gratuitos no YouTube.');
       }
-      setMovies(data.movies);
+      setMovies(data.videos);
     } catch (err) {
       setMovieError(
-        err instanceof Error ? err.message : 'Não foi possível carregar os filmes agora.'
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar os filmes gratuitos agora.'
       );
       setMovies([]);
     } finally {
@@ -459,150 +443,14 @@ export default function App() {
     }
   }, [view, searchMovies]);
 
-  const openMovie = useCallback(
-    async (movie: MovieItem) => {
-      const fallbackDetail: MovieDetail = {
-        ...movie,
-        streamUrl: null,
-        embedUrl: `https://archive.org/embed/${encodeURIComponent(movie.id)}`,
-        streamFormat: 'embed',
-        genres: [],
-        language: '',
-      };
-      setCurrentMovie(fallbackDetail);
-      setView('watch-movie');
-      setLoadingMovieDetail(true);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-
-      try {
-        const res = await fetch(`/api/movies/detail?id=${encodeURIComponent(movie.id)}`);
-        const data = (await res.json()) as { movie?: MovieDetail };
-        if (res.ok && data.movie) {
-          setCurrentMovie(data.movie);
-        }
-      } catch {
-        // Keep embed fallback
-      } finally {
-        setLoadingMovieDetail(false);
-      }
-
-      if (user) {
-        try {
-          const existing = movieHistory.find((m) => m.movieId === movie.id);
-          const saved = await upsertMovieHistoryEntry(user.uid, movie, existing);
-          setMovieHistory((prev) => [saved, ...prev.filter((m) => m.movieId !== movie.id)]);
-        } catch (err) {
-          if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
-        }
-      } else {
-        setMovieHistory((prev) => {
-          const existing = prev.find((m) => m.movieId === movie.id);
-          const entry: MovieHistoryItem = existing
-            ? {
-                ...existing,
-                title: movie.title,
-                creator: movie.creator,
-                year: movie.year || existing.year,
-                thumbnail: movie.thumbnail,
-                duration: movie.duration || existing.duration,
-                durationSeconds: movie.durationSeconds || existing.durationSeconds,
-                watchCount: existing.watchCount + 1,
-                watchedAtMs: Date.now(),
-              }
-            : {
-                id: makeSafeMovieId('local', movie.id),
-                movieId: movie.id,
-                source: 'archive',
-                title: movie.title,
-                creator: movie.creator,
-                year: movie.year,
-                thumbnail: movie.thumbnail,
-                duration: movie.duration,
-                durationSeconds: movie.durationSeconds,
-                progressSeconds: 0,
-                folder: 'Filmes',
-                note: '',
-                favorite: false,
-                watchCount: 1,
-                watchedAtMs: Date.now(),
-              };
-          const next = [entry, ...prev.filter((m) => m.movieId !== movie.id)];
-          saveLocalMovieHistory(next);
-          return next;
-        });
-      }
-    },
-    [user, movieHistory, showToast]
-  );
-
-  const handleUpdateMovieEntry = useCallback(
-    async (
-      id: string,
-      patch: Partial<Pick<MovieHistoryItem, 'folder' | 'note' | 'favorite' | 'progressSeconds'>>
-    ) => {
-      setMovieHistory((prev) => {
-        const next = prev.map((item) => (item.id === id ? { ...item, ...patch } : item));
-        if (!user) saveLocalMovieHistory(next);
-        return next;
-      });
-      if (user) {
-        try {
-          await updateMovieHistoryEntry(id, patch);
-        } catch {
-          // Ignore silent progress save errors
-        }
-      }
-    },
-    [user]
-  );
-
-  const handleDeleteMovieEntry = useCallback(
-    async (id: string) => {
-      setMovieHistory((prev) => {
-        const next = prev.filter((item) => item.id !== id);
-        if (!user) saveLocalMovieHistory(next);
-        return next;
-      });
-      if (user) {
-        try {
-          await deleteMovieHistoryEntry(id);
-        } catch (err) {
-          if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
-        }
-      }
-    },
-    [user, showToast]
-  );
-
-  const handleClearMovieHistory = useCallback(async () => {
-    setMovieHistory([]);
-    if (!user) {
-      saveLocalMovieHistory([]);
-      showToast('Histórico de filmes limpo.');
-      return;
-    }
-    try {
-      await clearAllMovieHistory(user.uid);
-      showToast('Histórico de filmes limpo na nuvem.');
-    } catch (err) {
-      if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
-    }
-  }, [user, showToast]);
-
-  const currentMovieHistoryEntry = useMemo(() => {
-    if (!currentMovie) return undefined;
-    return movieHistory.find((m) => m.movieId === currentMovie.id);
-  }, [currentMovie, movieHistory]);
-
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (view === 'movies' || view === 'watch-movie') {
+    if (view === 'movies') {
       const directId = extractYouTubeVideoId(searchInput);
       if (directId) {
         performSearch(searchInput, true);
         return;
       }
-      setView('movies');
       moviesBootedRef.current = true;
       searchMovies(searchInput);
       return;
@@ -930,8 +778,8 @@ export default function App() {
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder={
-                view === 'movies' || view === 'watch-movie'
-                  ? 'Buscar filme no catálogo...'
+                view === 'movies'
+                  ? 'Buscar filme grátis no YouTube...'
                   : 'Pesquise ou cole link...'
               }
               className="h-10 w-full rounded-l-lg border border-r-0 border-white/10 bg-[#13151A] pr-8 pl-9 text-sm text-[#F4F5F7] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25"
@@ -1243,47 +1091,13 @@ export default function App() {
               isLoading={isLoadingMovies}
               error={movieError}
               onSearch={searchMovies}
-              onSelectMovie={openMovie}
-            />
-          )}
-
-          {view === 'watch-movie' && currentMovie && (
-            <MoviePlayer
-              movie={currentMovie}
-              loading={loadingMovieDetail}
-              historyEntry={currentMovieHistoryEntry}
-              defaultPlaybackRate={preferences.playbackRate}
-              onBack={() => setView('movies')}
-              onToggleFavorite={() => {
-                if (currentMovieHistoryEntry) {
-                  handleUpdateMovieEntry(currentMovieHistoryEntry.id, {
-                    favorite: !currentMovieHistoryEntry.favorite,
-                  });
-                }
-              }}
-              onChangeFolder={(folder) => {
-                if (currentMovieHistoryEntry) {
-                  handleUpdateMovieEntry(currentMovieHistoryEntry.id, { folder });
-                  showToast(`Movido para "${folder}".`);
-                }
-              }}
-              onSaveNote={(note) => {
-                if (currentMovieHistoryEntry) {
-                  handleUpdateMovieEntry(currentMovieHistoryEntry.id, { note });
-                }
-              }}
-              onSaveProgress={(progressSeconds) => {
-                if (currentMovieHistoryEntry) {
-                  handleUpdateMovieEntry(currentMovieHistoryEntry.id, { progressSeconds });
-                }
-              }}
+              onSelectMovie={(video) => openVideo(video, 'Filmes')}
             />
           )}
 
           {view === 'history' && (
             <HistoryView
               watchHistory={watchHistory}
-              movieHistory={movieHistory}
               searchHistory={searchHistory}
               isSignedIn={Boolean(user)}
               onPlayVideo={(item) =>
@@ -1298,27 +1112,10 @@ export default function App() {
                   publishedTime: '',
                 })
               }
-              onPlayMovie={(item) =>
-                openMovie({
-                  id: item.movieId,
-                  source: 'archive',
-                  title: item.title,
-                  creator: item.creator,
-                  year: item.year,
-                  description: '',
-                  thumbnail: item.thumbnail,
-                  duration: item.duration,
-                  durationSeconds: item.durationSeconds,
-                  downloads: 0,
-                })
-              }
               onRunSearch={(q) => performSearch(q, true)}
               onUpdateWatchEntry={handleUpdateWatchEntry}
-              onUpdateMovieEntry={handleUpdateMovieEntry}
               onDeleteWatchEntry={handleDeleteWatchEntry}
-              onDeleteMovieEntry={handleDeleteMovieEntry}
               onClearWatchHistory={handleClearWatchHistory}
-              onClearMovieHistory={handleClearMovieHistory}
               onTogglePinSearch={handleTogglePinSearch}
               onDeleteSearchEntry={handleDeleteSearchEntry}
               onClearSearchHistory={handleClearSearchHistory}

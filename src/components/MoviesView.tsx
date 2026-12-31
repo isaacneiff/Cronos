@@ -1,74 +1,27 @@
-import { useState } from 'react';
-import { Film, Search } from 'lucide-react';
-import type { MovieItem } from '../types';
+import { Search } from 'lucide-react';
+import type { VideoItem } from '../types';
+import { VideoCard } from './VideoCard';
 
-const GENRE_SHORTCUTS = [
+const MOVIE_GENRES = [
   { label: 'Em alta', query: '' },
-  { label: 'Ficção Científica', query: 'science fiction' },
-  { label: 'Terror Clássico', query: 'horror' },
-  { label: 'Film Noir', query: 'film noir' },
-  { label: 'Comédia', query: 'comedy' },
-  { label: 'Animação', query: 'cartoon animation' },
-  { label: 'Documentários', query: 'documentary' },
-  { label: 'Aventura', query: 'adventure' },
+  { label: 'Ação', query: 'ação' },
+  { label: 'Ficção Científica', query: 'ficção científica' },
+  { label: 'Terror', query: 'terror' },
+  { label: 'Comédia', query: 'comédia' },
+  { label: 'Drama', query: 'drama' },
+  { label: 'Suspense', query: 'suspense' },
+  { label: 'Animação', query: 'animação' },
+  { label: 'Clássicos', query: 'filme clássico completo dublado domínio público' },
+  { label: 'Documentários', query: 'documentário completo em português' },
 ];
 
 interface MoviesViewProps {
-  movies: MovieItem[];
+  movies: VideoItem[];
   activeQuery: string;
   isLoading: boolean;
   error: string;
   onSearch: (query: string) => void;
-  onSelectMovie: (movie: MovieItem) => void;
-}
-
-function MoviePosterCard({
-  movie,
-  onSelect,
-}: {
-  movie: MovieItem;
-  onSelect: (movie: MovieItem) => void;
-}) {
-  const [imgError, setImgError] = useState(false);
-
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect(movie)}
-      className="group flex h-full flex-col text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E5484D]"
-    >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#181B22]">
-        {!imgError ? (
-          <img
-            src={movie.thumbnail}
-            alt={movie.title}
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            onError={() => setImgError(true)}
-            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-          />
-        ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#1C2029] to-[#111318] p-4 text-center">
-            <Film className="h-7 w-7 text-[#666C7A]" />
-            <span className="line-clamp-2 text-xs text-[#969BA8]">{movie.title}</span>
-          </div>
-        )}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-        {(movie.duration || movie.year) && (
-          <span className="absolute right-2 bottom-2 rounded bg-black/85 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums">
-            {[movie.year, movie.duration].filter(Boolean).join(' · ')}
-          </span>
-        )}
-      </div>
-
-      <div className="mt-2.5 flex flex-1 flex-col">
-        <h3 className="line-clamp-2 font-display text-[14px] leading-snug font-semibold text-[#F4F5F7] group-hover:text-white">
-          {movie.title}
-        </h3>
-        <p className="mt-1 truncate text-xs text-[#969BA8]">{movie.creator}</p>
-      </div>
-    </button>
-  );
+  onSelectMovie: (video: VideoItem) => void;
 }
 
 export function MoviesView({
@@ -83,7 +36,7 @@ export function MoviesView({
     <div className="mx-auto w-full max-w-[1400px]">
       {/* Genre filter buttons */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-2">
-        {GENRE_SHORTCUTS.map((genre) => {
+        {MOVIE_GENRES.map((genre) => {
           const isActive = activeQuery.toLowerCase() === genre.query.toLowerCase();
           return (
             <button
@@ -106,15 +59,15 @@ export function MoviesView({
       <div className="mt-5 flex flex-wrap items-baseline justify-between gap-2 border-b border-white/8 pb-3">
         <div>
           <h1 className="font-display text-lg font-semibold text-[#F4F5F7]">
-            {activeQuery ? `Filmes para "${activeQuery}"` : 'Filmes de domínio público'}
+            {activeQuery ? `Filmes grátis para "${activeQuery}"` : 'Filmes gratuitos no YouTube'}
           </h1>
           <p className="mt-0.5 text-xs text-[#666C7A]">
-            Catálogo gratuito via Internet Archive · sem propagandas no player direto
+            Apenas filmes completos e gratuitos (+25 min), excluindo títulos pagos ou para alugar · abre com pulo de trechos
           </p>
         </div>
         {!isLoading && movies.length > 0 && (
           <span className="font-mono text-xs text-[#666C7A] tabular-nums">
-            {movies.length} títulos
+            {movies.length} filmes
           </span>
         )}
       </div>
@@ -133,21 +86,21 @@ export function MoviesView({
       )}
 
       {isLoading && (
-        <div className="mt-6 grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-          {Array.from({ length: 12 }).map((_, i) => (
+        <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-7 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, i) => (
             <div key={i} className="animate-pulse">
-              <div className="aspect-[2/3] w-full rounded-lg bg-[#181B22]" />
-              <div className="mt-2.5 h-3.5 w-4/5 rounded bg-[#181B22]" />
-              <div className="mt-1.5 h-3 w-1/2 rounded bg-[#13151A]" />
+              <div className="aspect-video w-full rounded-lg bg-[#181B22]" />
+              <div className="mt-3 h-4 w-5/6 rounded bg-[#181B22]" />
+              <div className="mt-2 h-3 w-2/3 rounded bg-[#13151A]" />
             </div>
           ))}
         </div>
       )}
 
       {!isLoading && !error && movies.length > 0 && (
-        <div className="mt-6 grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+        <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {movies.map((movie) => (
-            <MoviePosterCard key={movie.id} movie={movie} onSelect={onSelectMovie} />
+            <VideoCard key={movie.videoId} video={movie} onSelect={onSelectMovie} />
           ))}
         </div>
       )}
@@ -156,10 +109,10 @@ export function MoviesView({
         <div className="mt-16 text-center">
           <Search className="mx-auto h-8 w-8 text-[#666C7A]" />
           <p className="mt-3 text-sm font-medium text-[#D1D5DB]">
-            Nenhum filme encontrado
+            Nenhum filme gratuito encontrado
           </p>
           <p className="mt-1 text-xs text-[#666C7A]">
-            Tente pesquisar por títulos em inglês (ex: Night of the Living Dead, Metropolis, Chaplin).
+            Tente outro gênero ou busque pelo título do filme na barra superior.
           </p>
         </div>
       )}

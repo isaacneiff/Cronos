@@ -62,46 +62,7 @@ export interface SearchHistoryItem {
   searchedAtMs: number;
 }
 
-export interface MovieItem {
-  id: string;
-  source: 'archive';
-  title: string;
-  creator: string;
-  year: string;
-  description: string;
-  thumbnail: string;
-  duration: string;
-  durationSeconds: number;
-  downloads: number;
-}
-
-export interface MovieDetail extends MovieItem {
-  streamUrl: string | null;
-  embedUrl: string;
-  streamFormat: 'mp4' | 'webm' | 'embed';
-  genres: string[];
-  language: string;
-}
-
-export interface MovieHistoryItem {
-  id: string;
-  movieId: string;
-  source: 'archive';
-  title: string;
-  creator: string;
-  year: string;
-  thumbnail: string;
-  duration: string;
-  durationSeconds: number;
-  progressSeconds: number;
-  folder: string;
-  note: string;
-  favorite: boolean;
-  watchCount: number;
-  watchedAtMs: number;
-}
-
-export type AppView = 'explore' | 'movies' | 'watch' | 'watch-movie' | 'history' | 'settings';
+export type AppView = 'explore' | 'movies' | 'watch' | 'history' | 'settings';
 
 export const DEFAULT_FOLDERS = [
   'Assistidos',

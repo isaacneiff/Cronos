@@ -145,19 +145,6 @@ export function makeSafeWatchId(uid: string, videoId: string): string {
   return `${prefix}_${videoId}`;
 }
 
-export function makeSafeMovieId(uid: string, movieId: string): string {
-  const norm = movieId.trim();
-  let hash = 2166136261;
-  for (let i = 0; i < norm.length; i++) {
-    hash ^= norm.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const hex = (hash >>> 0).toString(36);
-  const safeTail = norm.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
-  const prefix = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
-  return `${prefix}_${safeTail}_${hex}`;
-}
-
 export function makeSafeCustomSkipId(uid: string, videoId: string, start: number, end: number): string {
   const prefix = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
   return `${prefix}_${videoId}_${Math.floor(start)}_${Math.floor(end)}_${Date.now().toString(36)}`;

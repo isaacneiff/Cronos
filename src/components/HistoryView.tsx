@@ -11,62 +11,44 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { MovieHistoryItem, SearchHistoryItem, WatchHistoryItem } from '../types';
+import type { SearchHistoryItem, WatchHistoryItem } from '../types';
 import { DEFAULT_FOLDERS } from '../types';
 import {
   exportHistoryToCsv,
   formatRelativeDate,
   formatSavedDuration,
-  formatTime,
 } from '../lib/validation';
 
 interface HistoryViewProps {
   watchHistory: WatchHistoryItem[];
-  movieHistory: MovieHistoryItem[];
   searchHistory: SearchHistoryItem[];
   isSignedIn: boolean;
   onPlayVideo: (item: WatchHistoryItem) => void;
-  onPlayMovie: (item: MovieHistoryItem) => void;
   onRunSearch: (query: string) => void;
   onUpdateWatchEntry: (
     id: string,
     patch: Partial<Pick<WatchHistoryItem, 'folder' | 'note' | 'favorite'>>
   ) => void;
-  onUpdateMovieEntry: (
-    id: string,
-    patch: Partial<Pick<MovieHistoryItem, 'folder' | 'note' | 'favorite'>>
-  ) => void;
   onDeleteWatchEntry: (id: string) => void;
-  onDeleteMovieEntry: (id: string) => void;
   onClearWatchHistory: () => void;
-  onClearMovieHistory: () => void;
   onTogglePinSearch: (id: string, pinned: boolean) => void;
   onDeleteSearchEntry: (id: string) => void;
   onClearSearchHistory: () => void;
   onSignIn: () => void;
 }
 
-type HistoryTab = 'all' | 'videos' | 'movies' | 'favorites' | 'searches';
+type HistoryTab = 'all' | 'movies' | 'favorites' | 'searches';
 type SortMode = 'recent' | 'skipped' | 'watched' | 'title';
-
-type UnifiedMediaEntry =
-  | { kind: 'video'; key: string; watchedAtMs: number; watchCount: number; title: string; folder: string; favorite: boolean; data: WatchHistoryItem }
-  | { kind: 'movie'; key: string; watchedAtMs: number; watchCount: number; title: string; folder: string; favorite: boolean; data: MovieHistoryItem };
 
 export function HistoryView({
   watchHistory,
-  movieHistory,
   searchHistory,
   isSignedIn,
   onPlayVideo,
-  onPlayMovie,
   onRunSearch,
   onUpdateWatchEntry,
-  onUpdateMovieEntry,
   onDeleteWatchEntry,
-  onDeleteMovieEntry,
   onClearWatchHistory,
-  onClearMovieHistory,
   onTogglePinSearch,
   onDeleteSearchEntry,
   onClearSearchHistory,
@@ -83,79 +65,32 @@ export function HistoryView({
     for (const item of watchHistory) {
       if (item.folder) set.add(item.folder);
     }
-    for (const item of movieHistory) {
-      if (item.folder) set.add(item.folder);
-    }
     return ['Todas', ...Array.from(set)];
-  }, [watchHistory, movieHistory]);
+  }, [watchHistory]);
 
-  const filteredMedia = useMemo(() => {
+  const filteredVideos = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    const unified: UnifiedMediaEntry[] = [];
+    let list = watchHistory.filter((item) => {
+      if (tab === 'movies' && item.folder !== 'Filmes') return false;
+      if (tab === 'favorites' && !item.favorite) return false;
+      if (tab !== 'movies' && folderFilter !== 'Todas' && item.folder !== folderFilter) return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.channelName.toLowerCase().includes(q) ||
+        item.note.toLowerCase().includes(q) ||
+        item.folder.toLowerCase().includes(q)
+      );
+    });
 
-    if (tab !== 'movies' && tab !== 'searches') {
-      for (const v of watchHistory) {
-        if (tab === 'favorites' && !v.favorite) continue;
-        if (folderFilter !== 'Todas' && v.folder !== folderFilter) continue;
-        if (
-          q &&
-          !v.title.toLowerCase().includes(q) &&
-          !v.channelName.toLowerCase().includes(q) &&
-          !v.note.toLowerCase().includes(q) &&
-          !v.folder.toLowerCase().includes(q)
-        ) {
-          continue;
-        }
-        unified.push({
-          kind: 'video',
-          key: `yt_${v.id}`,
-          watchedAtMs: v.watchedAtMs,
-          watchCount: v.watchCount,
-          title: v.title,
-          folder: v.folder,
-          favorite: v.favorite,
-          data: v,
-        });
-      }
-    }
-
-    if (tab !== 'videos' && tab !== 'searches') {
-      for (const m of movieHistory) {
-        if (tab === 'favorites' && !m.favorite) continue;
-        if (folderFilter !== 'Todas' && m.folder !== folderFilter) continue;
-        if (
-          q &&
-          !m.title.toLowerCase().includes(q) &&
-          !m.creator.toLowerCase().includes(q) &&
-          !m.note.toLowerCase().includes(q) &&
-          !m.folder.toLowerCase().includes(q)
-        ) {
-          continue;
-        }
-        unified.push({
-          kind: 'movie',
-          key: `mv_${m.id}`,
-          watchedAtMs: m.watchedAtMs,
-          watchCount: m.watchCount,
-          title: m.title,
-          folder: m.folder,
-          favorite: m.favorite,
-          data: m,
-        });
-      }
-    }
-
-    return unified.sort((a, b) => {
-      if (sortMode === 'skipped') {
-        const sa = a.kind === 'video' ? a.data.skippedSeconds : 0;
-        const sb = b.kind === 'video' ? b.data.skippedSeconds : 0;
-        return sb - sa;
-      }
+    list = [...list].sort((a, b) => {
+      if (sortMode === 'skipped') return b.skippedSeconds - a.skippedSeconds;
       if (sortMode === 'watched') return b.watchCount - a.watchCount;
       if (sortMode === 'title') return a.title.localeCompare(b.title, 'pt-BR');
       return b.watchedAtMs - a.watchedAtMs;
     });
-  }, [watchHistory, movieHistory, tab, folderFilter, filterText, sortMode]);
+    return list;
+  }, [watchHistory, tab, folderFilter, filterText, sortMode]);
 
   const filteredSearches = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -167,8 +102,13 @@ export function HistoryView({
     [watchHistory]
   );
 
+  const moviesCount = useMemo(
+    () => watchHistory.filter((i) => i.folder === 'Filmes').length,
+    [watchHistory]
+  );
+
   const handleExportCsv = () => {
-    const csv = exportHistoryToCsv(watchHistory);
+    const csv = exportHistoryToCsv(filteredVideos);
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -180,13 +120,6 @@ export function HistoryView({
     URL.revokeObjectURL(url);
   };
 
-  const canClear =
-    (tab === 'searches' && searchHistory.length > 0) ||
-    (tab === 'movies' && movieHistory.length > 0) ||
-    (tab === 'videos' && watchHistory.length > 0) ||
-    ((tab === 'all' || tab === 'favorites') &&
-      (watchHistory.length > 0 || movieHistory.length > 0));
-
   return (
     <div className="mx-auto w-full max-w-5xl">
       {/* Header & Metrics Row */}
@@ -196,8 +129,7 @@ export function HistoryView({
             Histórico organizado
           </h1>
           <p className="mt-1 text-sm text-[#969BA8] tabular-nums">
-            {watchHistory.length} vídeo{watchHistory.length === 1 ? '' : 's'} ·{' '}
-            {movieHistory.length} filme{movieHistory.length === 1 ? '' : 's'} ·{' '}
+            {watchHistory.length} vídeo{watchHistory.length === 1 ? '' : 's'} ({moviesCount} filme{moviesCount === 1 ? '' : 's'}) ·{' '}
             {searchHistory.length} pesquisa{searchHistory.length === 1 ? '' : 's'} ·{' '}
             <span className="font-mono text-[#D1D5DB]">
               {formatSavedDuration(totalSkippedSeconds)}
@@ -218,7 +150,8 @@ export function HistoryView({
             </button>
           )}
 
-          {canClear &&
+          {((tab === 'searches' && searchHistory.length > 0) ||
+            (tab !== 'searches' && watchHistory.length > 0)) &&
             (!confirmClear ? (
               <button
                 type="button"
@@ -235,12 +168,7 @@ export function HistoryView({
                   type="button"
                   onClick={() => {
                     if (tab === 'searches') onClearSearchHistory();
-                    else if (tab === 'movies') onClearMovieHistory();
-                    else if (tab === 'videos') onClearWatchHistory();
-                    else {
-                      onClearWatchHistory();
-                      onClearMovieHistory();
-                    }
+                    else onClearWatchHistory();
                     setConfirmClear(false);
                   }}
                   className="rounded px-2 py-1 text-xs font-medium text-[#EF5A5F] hover:bg-[#E5484D]/20"
@@ -280,7 +208,6 @@ export function HistoryView({
           {(
             [
               { id: 'all', label: 'Todos' },
-              { id: 'videos', label: 'YouTube' },
               { id: 'movies', label: 'Filmes' },
               { id: 'favorites', label: 'Favoritos' },
               { id: 'searches', label: 'Pesquisas' },
@@ -293,7 +220,7 @@ export function HistoryView({
                 setTab(item.id);
                 setConfirmClear(false);
               }}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 tab === item.id ? 'bg-[#222631] text-white' : 'text-[#969BA8] hover:text-white'
               }`}
             >
@@ -343,7 +270,7 @@ export function HistoryView({
       </div>
 
       {/* Folder Filters */}
-      {tab !== 'searches' && (
+      {tab !== 'searches' && tab !== 'movies' && (
         <div className="mt-4 flex items-center gap-1.5 overflow-x-auto pb-1">
           {folders.map((folder) => (
             <button
@@ -422,7 +349,7 @@ export function HistoryView({
             ))}
           </ul>
         )
-      ) : filteredMedia.length === 0 ? (
+      ) : filteredVideos.length === 0 ? (
         <div className="mt-12 text-center">
           {tab === 'movies' ? (
             <Film className="mx-auto h-8 w-8 text-[#666C7A]" />
@@ -430,228 +357,126 @@ export function HistoryView({
             <Play className="mx-auto h-8 w-8 text-[#666C7A]" />
           )}
           <p className="mt-3 text-sm font-medium text-[#D1D5DB]">
-            Nenhum item neste filtro
+            {tab === 'movies' ? 'Nenhum filme assistido ainda' : 'Nenhum vídeo neste filtro'}
           </p>
           <p className="mt-1 text-xs text-[#666C7A]">
-            Vídeos do YouTube e filmes assistidos aparecem organizados aqui automaticamente.
+            {tab === 'movies'
+              ? 'Abra a aba Filmes e escolha um filme gratuito do YouTube para vê-lo organizado aqui.'
+              : 'Assista a qualquer vídeo ou filme gratuito do YouTube para salvá-lo aqui.'}
           </p>
         </div>
       ) : (
         <ul className="mt-4 divide-y divide-white/8 border-t border-white/8">
-          {filteredMedia.map((entry) => {
-            if (entry.kind === 'video') {
-              const item = entry.data;
-              return (
-                <li
-                  key={entry.key}
-                  className="group flex flex-col gap-3 py-4 transition-colors hover:bg-white/[0.015] sm:flex-row sm:items-center sm:justify-between"
+          {filteredVideos.map((item) => (
+            <li
+              key={item.id}
+              className="group flex flex-col gap-3 py-4 transition-colors hover:bg-white/[0.015] sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => onPlayVideo(item)}
+                  className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-md bg-[#181B22] sm:w-36"
                 >
-                  <div className="flex min-w-0 flex-1 items-start gap-3.5">
-                    <button
-                      type="button"
-                      onClick={() => onPlayVideo(item)}
-                      className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-md bg-[#181B22] sm:w-36"
-                    >
-                      <img
-                        src={item.thumbnail}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                      />
-                      {item.duration && (
-                        <span className="absolute right-1 bottom-1 rounded bg-black/85 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white tabular-nums">
-                          {item.duration}
-                        </span>
-                      )}
-                    </button>
+                  <img
+                    src={item.thumbnail}
+                    alt={item.title}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                  />
+                  {item.duration && (
+                    <span className="absolute right-1 bottom-1 rounded bg-black/85 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white tabular-nums">
+                      {item.duration}
+                    </span>
+                  )}
+                </button>
 
-                    <div className="min-w-0 flex-1">
-                      <button
-                        type="button"
-                        onClick={() => onPlayVideo(item)}
-                        className="block w-full text-left"
-                      >
-                        <h3 className="line-clamp-2 font-display text-sm font-semibold text-[#F4F5F7] hover:underline">
-                          {item.title}
-                        </h3>
-                      </button>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#969BA8] tabular-nums">
-                        <span>YouTube</span>
-                        <span aria-hidden="true" className="text-[#666C7A]">·</span>
-                        <span>{item.channelName}</span>
-                        <span aria-hidden="true" className="text-[#666C7A]">·</span>
-                        <span>{formatRelativeDate(item.watchedAtMs)}</span>
-                        {item.watchCount > 1 && (
-                          <>
-                            <span aria-hidden="true" className="text-[#666C7A]">·</span>
-                            <span>{item.watchCount}× visto</span>
-                          </>
-                        )}
-                        {item.skippedSeconds > 0 && (
-                          <>
-                            <span aria-hidden="true" className="text-[#666C7A]">·</span>
-                            <span className="text-emerald-400">
-                              {formatSavedDuration(item.skippedSeconds)} pulados
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      {item.note && (
-                        <p className="mt-1.5 line-clamp-2 text-xs text-[#666C7A]">{item.note}</p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center justify-end gap-1.5 pl-0 sm:pl-4">
-                    <div className="inline-flex h-8 items-center gap-1 rounded-md bg-[#181B22] px-2 text-xs text-[#969BA8]">
-                      <Folder className="h-3 w-3 shrink-0" />
-                      <select
-                        aria-label={`Pasta de ${item.title}`}
-                        value={item.folder}
-                        onChange={(e) => onUpdateWatchEntry(item.id, { folder: e.target.value })}
-                        className="bg-transparent text-xs text-[#E5E7EB] outline-none"
-                      >
-                        {folders.filter((f) => f !== 'Todas').map((f) => (
-                          <option key={f} value={f} className="bg-[#13151A]">{f}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onUpdateWatchEntry(item.id, { favorite: !item.favorite })}
-                      aria-label={item.favorite ? 'Remover dos favoritos' : 'Favoritar'}
-                      className={`rounded-md p-2 transition-colors ${
-                        item.favorite ? 'text-amber-300 hover:bg-amber-500/15' : 'text-[#666C7A] hover:bg-white/8 hover:text-white'
-                      }`}
-                    >
-                      <Star className="h-3.5 w-3.5" fill={item.favorite ? 'currentColor' : 'none'} />
-                    </button>
-                    <a
-                      href={`https://www.youtube.com/watch?v=${item.videoId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="Abrir no YouTube"
-                      className="rounded-md p-2 text-[#666C7A] transition-colors hover:bg-white/8 hover:text-white"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteWatchEntry(item.id)}
-                      aria-label="Remover do histórico"
-                      className="rounded-md p-2 text-[#666C7A] transition-colors hover:bg-white/8 hover:text-[#E5484D]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </li>
-              );
-            }
-
-            const item = entry.data;
-            return (
-              <li
-                key={entry.key}
-                className="group flex flex-col gap-3 py-4 transition-colors hover:bg-white/[0.015] sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                <div className="min-w-0 flex-1">
                   <button
                     type="button"
-                    onClick={() => onPlayMovie(item)}
-                    className="relative aspect-[2/3] w-16 shrink-0 overflow-hidden rounded-md bg-[#181B22] sm:w-20"
+                    onClick={() => onPlayVideo(item)}
+                    className="block w-full text-left"
                   >
-                    <img
-                      src={item.thumbnail}
-                      alt={item.title}
-                      referrerPolicy="no-referrer"
-                      loading="lazy"
-                      className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                    />
+                    <h3 className="line-clamp-2 font-display text-sm font-semibold text-[#F4F5F7] hover:underline">
+                      {item.title}
+                    </h3>
                   </button>
-
-                  <div className="min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => onPlayMovie(item)}
-                      className="block w-full text-left"
-                    >
-                      <h3 className="line-clamp-2 font-display text-sm font-semibold text-[#F4F5F7] hover:underline">
-                        {item.title}
-                      </h3>
-                    </button>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#969BA8] tabular-nums">
-                      <span>Filme</span>
-                      <span aria-hidden="true" className="text-[#666C7A]">·</span>
-                      <span>{item.creator}</span>
-                      {item.year && (
-                        <>
-                          <span aria-hidden="true" className="text-[#666C7A]">·</span>
-                          <span>{item.year}</span>
-                        </>
-                      )}
-                      <span aria-hidden="true" className="text-[#666C7A]">·</span>
-                      <span>{formatRelativeDate(item.watchedAtMs)}</span>
-                      {item.progressSeconds > 15 && (
-                        <>
-                          <span aria-hidden="true" className="text-[#666C7A]">·</span>
-                          <span className="text-[#E5484D]">
-                            Parou em {formatTime(item.progressSeconds)}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                    {item.note && (
-                      <p className="mt-1.5 line-clamp-2 text-xs text-[#666C7A]">{item.note}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#969BA8] tabular-nums">
+                    <span>{item.channelName}</span>
+                    <span aria-hidden="true" className="text-[#666C7A]">·</span>
+                    <span>{formatRelativeDate(item.watchedAtMs)}</span>
+                    {item.watchCount > 1 && (
+                      <>
+                        <span aria-hidden="true" className="text-[#666C7A]">·</span>
+                        <span>{item.watchCount}× visto</span>
+                      </>
+                    )}
+                    {item.skippedSeconds > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-[#666C7A]">·</span>
+                        <span className="text-emerald-400">
+                          {formatSavedDuration(item.skippedSeconds)} pulados
+                        </span>
+                      </>
                     )}
                   </div>
+                  {item.note && (
+                    <p className="mt-1.5 line-clamp-2 text-xs text-[#666C7A]">{item.note}</p>
+                  )}
                 </div>
+              </div>
 
-                <div className="flex shrink-0 items-center justify-end gap-1.5 pl-0 sm:pl-4">
-                  <div className="inline-flex h-8 items-center gap-1 rounded-md bg-[#181B22] px-2 text-xs text-[#969BA8]">
-                    <Folder className="h-3 w-3 shrink-0" />
-                    <select
-                      aria-label={`Pasta de ${item.title}`}
-                      value={item.folder}
-                      onChange={(e) => onUpdateMovieEntry(item.id, { folder: e.target.value })}
-                      className="bg-transparent text-xs text-[#E5E7EB] outline-none"
-                    >
-                      {folders.filter((f) => f !== 'Todas').map((f) => (
-                        <option key={f} value={f} className="bg-[#13151A]">{f}</option>
+              <div className="flex shrink-0 items-center justify-end gap-1.5 pl-0 sm:pl-4">
+                <div className="inline-flex h-8 items-center gap-1 rounded-md bg-[#181B22] px-2 text-xs text-[#969BA8]">
+                  <Folder className="h-3 w-3 shrink-0" />
+                  <select
+                    aria-label={`Pasta de ${item.title}`}
+                    value={item.folder}
+                    onChange={(e) => onUpdateWatchEntry(item.id, { folder: e.target.value })}
+                    className="bg-transparent text-xs text-[#E5E7EB] outline-none"
+                  >
+                    {folders
+                      .filter((f) => f !== 'Todas')
+                      .map((f) => (
+                        <option key={f} value={f} className="bg-[#13151A]">
+                          {f}
+                        </option>
                       ))}
-                    </select>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateMovieEntry(item.id, { favorite: !item.favorite })}
-                    aria-label={item.favorite ? 'Remover dos favoritos' : 'Favoritar'}
-                    className={`rounded-md p-2 transition-colors ${
-                      item.favorite ? 'text-amber-300 hover:bg-amber-500/15' : 'text-[#666C7A] hover:bg-white/8 hover:text-white'
-                    }`}
-                  >
-                    <Star className="h-3.5 w-3.5" fill={item.favorite ? 'currentColor' : 'none'} />
-                  </button>
-                  <a
-                    href={`https://archive.org/details/${encodeURIComponent(item.movieId)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="Abrir no Internet Archive"
-                    className="rounded-md p-2 text-[#666C7A] transition-colors hover:bg-white/8 hover:text-white"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteMovieEntry(item.id)}
-                    aria-label="Remover do histórico"
-                    className="rounded-md p-2 text-[#666C7A] transition-colors hover:bg-white/8 hover:text-[#E5484D]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  </select>
                 </div>
-              </li>
-            );
-          })}
+                <button
+                  type="button"
+                  onClick={() => onUpdateWatchEntry(item.id, { favorite: !item.favorite })}
+                  aria-label={item.favorite ? 'Remover dos favoritos' : 'Favoritar'}
+                  className={`rounded-md p-2 transition-colors ${
+                    item.favorite
+                      ? 'text-amber-300 hover:bg-amber-500/15'
+                      : 'text-[#666C7A] hover:bg-white/8 hover:text-white'
+                  }`}
+                >
+                  <Star className="h-3.5 w-3.5" fill={item.favorite ? 'currentColor' : 'none'} />
+                </button>
+                <a
+                  href={`https://www.youtube.com/watch?v=${item.videoId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Abrir no YouTube"
+                  className="rounded-md p-2 text-[#666C7A] transition-colors hover:bg-white/8 hover:text-white"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => onDeleteWatchEntry(item.id)}
+                  aria-label="Remover do histórico"
+                  className="rounded-md p-2 text-[#666C7A] transition-colors hover:bg-white/8 hover:text-[#E5484D]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </li>
+          ))}
         </ul>
       )}
     </div>

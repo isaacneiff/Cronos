@@ -36,13 +36,6 @@ service cloud.firestore {
         && videoId.matches('^[a-zA-Z0-9_\\-]{11}$');
     }
 
-    function isValidMovieId(movieId) {
-      return movieId is string
-        && movieId.size() >= 3
-        && movieId.size() <= 120
-        && movieId.matches('^[a-zA-Z0-9._\\-]+$');
-    }
-
     function isValidCategory(cat) {
       return cat in [
         'sponsor',
@@ -166,45 +159,6 @@ service cloud.firestore {
         && data.label is string
         && data.label.size() <= 80
         && data.createdAt is timestamp;
-    }
-
-    function isValidMovieHistoryEntry(data) {
-      return data.ownerId is string
-        && data.ownerId.size() <= 128
-        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.ownerId == request.auth.uid
-        && isValidMovieId(data.movieId)
-        && data.source == 'archive'
-        && data.title is string
-        && data.title.size() >= 1
-        && data.title.size() <= 200
-        && data.creator is string
-        && data.creator.size() <= 120
-        && data.year is string
-        && data.year.size() <= 12
-        && data.thumbnail is string
-        && data.thumbnail.size() <= 300
-        && data.thumbnail.matches('^https://.*$')
-        && data.duration is string
-        && data.duration.size() <= 20
-        && data.durationSeconds is number
-        && data.durationSeconds >= 0
-        && data.durationSeconds <= 864000
-        && data.progressSeconds is number
-        && data.progressSeconds >= 0
-        && data.progressSeconds <= 864000
-        && data.folder is string
-        && data.folder.size() >= 1
-        && data.folder.size() <= 40
-        && data.note is string
-        && data.note.size() <= 500
-        && data.favorite is bool
-        && data.watchCount is number
-        && data.watchCount >= 1
-        && data.watchCount <= 100000
-        && data.watchedAt is timestamp
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
     }
 
     // -----------------------------------------------------------------------
@@ -454,105 +408,6 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidId(skipId)
-        && isOwner(existing().ownerId);
-    }
-
-    // -----------------------------------------------------------------------
-    // /movieHistory/{entryId} — Organized public-domain movie history
-    // -----------------------------------------------------------------------
-    match /movieHistory/{entryId} {
-      allow get: if isSignedIn()
-        && isValidId(entryId)
-        && isOwner(existing().ownerId);
-
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-
-      allow create: if isSignedIn()
-        && isValidId(entryId)
-        && incoming().keys().hasAll([
-          'ownerId',
-          'movieId',
-          'source',
-          'title',
-          'creator',
-          'year',
-          'thumbnail',
-          'duration',
-          'durationSeconds',
-          'progressSeconds',
-          'folder',
-          'note',
-          'favorite',
-          'watchCount',
-          'watchedAt',
-          'createdAt',
-          'updatedAt'
-        ])
-        && incoming().keys().hasOnly([
-          'ownerId',
-          'movieId',
-          'source',
-          'title',
-          'creator',
-          'year',
-          'thumbnail',
-          'duration',
-          'durationSeconds',
-          'progressSeconds',
-          'folder',
-          'note',
-          'favorite',
-          'watchCount',
-          'watchedAt',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidMovieHistoryEntry(incoming())
-        && incoming().watchedAt == request.time
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isSignedIn()
-        && isValidId(entryId)
-        && isValidMovieHistoryEntry(incoming())
-        && existing().ownerId == request.auth.uid
-        && incoming().ownerId == existing().ownerId
-        && incoming().movieId == existing().movieId
-        && incoming().source == existing().source
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          // Action: re-watch metadata refresh
-          (
-            incoming().watchedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'title',
-              'creator',
-              'year',
-              'thumbnail',
-              'duration',
-              'durationSeconds',
-              'watchCount',
-              'watchedAt',
-              'updatedAt'
-            ])
-          )
-          // Action: organize (folder, note, favorite)
-          || incoming().diff(existing()).affectedKeys().hasOnly([
-            'folder',
-            'note',
-            'favorite',
-            'updatedAt'
-          ])
-          // Action: save resume progress
-          || incoming().diff(existing()).affectedKeys().hasOnly([
-            'progressSeconds',
-            'updatedAt'
-          ])
-        );
-
-      allow delete: if isSignedIn()
-        && isValidId(entryId)
         && isOwner(existing().ownerId);
     }
   }

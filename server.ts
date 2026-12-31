@@ -2,10 +2,6 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import {
-  internetArchiveProvider,
-  isValidArchiveId,
-} from './server/providers/archiveProvider.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -123,9 +119,13 @@ function extractBalancedJsonObject(source: string, marker: string): string | nul
   return null;
 }
 
-function extractVideosFromYtInitialData(data: unknown): VideoResult[] {
+function extractVideosFromYtInitialData(
+  data: unknown,
+  options?: { freeMoviesOnly?: boolean }
+): VideoResult[] {
   const results: VideoResult[] = [];
   const seen = new Set<string>();
+  const freeMoviesOnly = Boolean(options?.freeMoviesOnly);
 
   function readRuns(obj: unknown): string {
     if (!obj || typeof obj !== 'object') return '';
@@ -133,10 +133,60 @@ function extractVideosFromYtInitialData(data: unknown): VideoResult[] {
     if (typeof record.simpleText === 'string') return record.simpleText;
     if (Array.isArray(record.runs)) {
       return record.runs
-        .map((r) => (r && typeof r === 'object' && typeof (r as { text?: unknown }).text === 'string' ? (r as { text: string }).text : ''))
+        .map((r) =>
+          r && typeof r === 'object' && typeof (r as { text?: unknown }).text === 'string'
+            ? (r as { text: string }).text
+            : ''
+        )
         .join('');
     }
     return '';
+  }
+
+  function hasPaidBadgeOrPrice(vr: Record<string, unknown>): boolean {
+    // Check badges, metadata badges, and bottom/offer text for paid/rent/buy markers
+    const serializedBadges = JSON.stringify({
+      badges: vr.badges,
+      ownerBadges: vr.ownerBadges,
+      bottomStandaloneBadge: vr.bottomStandaloneBadge,
+      standaloneBadges: vr.standaloneBadges,
+    }).toLowerCase();
+
+    if (
+      serializedBadges.includes('comprar ou alugar') ||
+      serializedBadges.includes('buy or rent') ||
+      serializedBadges.includes('alugar') ||
+      serializedBadges.includes('rent') ||
+      serializedBadges.includes('paid') ||
+      serializedBadges.includes('pago') ||
+      serializedBadges.includes('members only') ||
+      serializedBadges.includes('exclusivo para membros') ||
+      serializedBadges.includes('r$') ||
+      serializedBadges.includes('usd')
+    ) {
+      return true;
+    }
+
+    // Explicit free-with-ads movie badge is allowed
+    const hasOffer = Boolean(vr.offerInfo || vr.movieOffer || vr.paidContentOverlay);
+    if (hasOffer && !serializedBadges.includes('grátis') && !serializedBadges.includes('free with ads')) {
+      return true;
+    }
+
+    return false;
+  }
+
+  function isLikelyTrailerOrClip(title: string, durationSeconds: number): boolean {
+    if (durationSeconds > 0 && durationSeconds < 25 * 60) return true;
+    const lower = title.toLowerCase();
+    if (
+      /\b(trailer|teaser|cena |cenas |resumo |review|crítica|react|reação|explicado|final explicado|bastidores|making of|clipe)\b/.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function walk(node: unknown): void {
@@ -146,13 +196,23 @@ function extractVideosFromYtInitialData(data: unknown): VideoResult[] {
       return;
     }
     const obj = node as Record<string, unknown>;
+    // Explicitly skip dedicated YouTube paid movie shelves / offer renderers
+    if (freeMoviesOnly && (obj.movieRenderer || obj.paidProductOverlayRenderer)) {
+      return;
+    }
+
     if (obj.videoRenderer && typeof obj.videoRenderer === 'object') {
       const vr = obj.videoRenderer as Record<string, unknown>;
       const videoId = typeof vr.videoId === 'string' ? vr.videoId : '';
       if (VIDEO_ID_REGEX.test(videoId) && !seen.has(videoId)) {
         const title = readRuns(vr.title).trim();
-        const channelName = (readRuns(vr.ownerText) || readRuns(vr.longBylineText) || 'Canal do YouTube').trim();
+        const channelName = (
+          readRuns(vr.ownerText) ||
+          readRuns(vr.longBylineText) ||
+          'Canal do YouTube'
+        ).trim();
         const duration = readRuns(vr.lengthText).trim();
+        const durationSeconds = parseDurationToSeconds(duration);
         const views = (readRuns(vr.shortViewCountText) || readRuns(vr.viewCountText)).trim();
         const publishedTime = readRuns(vr.publishedTimeText).trim();
 
@@ -160,9 +220,14 @@ function extractVideosFromYtInitialData(data: unknown): VideoResult[] {
           vr.thumbnail && typeof vr.thumbnail === 'object'
             ? (vr.thumbnail as { thumbnails?: Array<{ url?: string }> }).thumbnails
             : undefined;
-        const bestThumb = Array.isArray(thumbs) && thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : undefined;
+        const bestThumb =
+          Array.isArray(thumbs) && thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : undefined;
 
         if (title) {
+          if (freeMoviesOnly) {
+            if (hasPaidBadgeOrPrice(vr)) return;
+            if (isLikelyTrailerOrClip(title, durationSeconds)) return;
+          }
           seen.add(videoId);
           results.push({
             videoId,
@@ -170,7 +235,7 @@ function extractVideosFromYtInitialData(data: unknown): VideoResult[] {
             channelName: channelName.slice(0, 120),
             thumbnail: safeThumbnailUrl(videoId, bestThumb),
             duration: duration.slice(0, 20) || 'Ao vivo',
-            durationSeconds: parseDurationToSeconds(duration),
+            durationSeconds,
             views: views.slice(0, 40),
             publishedTime: publishedTime.slice(0, 40),
           });
@@ -180,7 +245,16 @@ function extractVideosFromYtInitialData(data: unknown): VideoResult[] {
     }
 
     for (const key of Object.keys(obj)) {
-      if (key === 'contents' || key === 'twoColumnSearchResultsRenderer' || key === 'primaryContents' || key === 'sectionListRenderer' || key === 'itemSectionRenderer' || key === 'richGridRenderer' || key === 'richItemRenderer' || key === 'content') {
+      if (
+        key === 'contents' ||
+        key === 'twoColumnSearchResultsRenderer' ||
+        key === 'primaryContents' ||
+        key === 'sectionListRenderer' ||
+        key === 'itemSectionRenderer' ||
+        key === 'richGridRenderer' ||
+        key === 'richItemRenderer' ||
+        key === 'content'
+      ) {
         walk(obj[key]);
       }
     }
@@ -190,8 +264,13 @@ function extractVideosFromYtInitialData(data: unknown): VideoResult[] {
   return results;
 }
 
-async function searchYouTubeHtml(query: string): Promise<VideoResult[]> {
-  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=pt&gl=BR`;
+async function searchYouTubeHtml(
+  query: string,
+  options?: { freeMoviesOnly?: boolean }
+): Promise<VideoResult[]> {
+  // Append YouTube's long-video filter (sp=EgIYAg%3D%3D -> >20 minutes) when listing free full movies
+  const spParam = options?.freeMoviesOnly ? '&sp=EgIYAg%3D%3D' : '';
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=pt&gl=BR${spParam}`;
   const response = await fetch(url, {
     headers: {
       'User-Agent':
@@ -215,7 +294,7 @@ async function searchYouTubeHtml(query: string): Promise<VideoResult[]> {
   }
 
   const parsed = JSON.parse(jsonText);
-  return extractVideosFromYtInitialData(parsed);
+  return extractVideosFromYtInitialData(parsed, options);
 }
 
 async function searchYouTubeFallback(query: string): Promise<VideoResult[]> {
@@ -473,41 +552,56 @@ async function startServer() {
     res.json({ videoId, segments });
   });
 
-  // Modular public-domain movie catalog routes (Internet Archive)
-  app.get('/api/movies/search', async (req, res) => {
+  // Free full-length movies listed strictly on YouTube (paid/rent/buy entries excluded)
+  app.get('/api/youtube/movies', async (req, res) => {
     const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (rawQuery.length > 120) {
       res.status(400).json({ error: 'Termo de busca muito longo (máx. 120 caracteres).' });
       return;
     }
-    try {
-      const movies = await internetArchiveProvider.search(rawQuery, 24);
-      res.json({
-        provider: internetArchiveProvider.id,
-        providerName: internetArchiveProvider.name,
-        query: rawQuery,
-        movies,
-      });
-    } catch {
-      res.status(502).json({
-        error: 'Não foi possível consultar o catálogo do Internet Archive agora. Tente novamente.',
-        movies: [],
-      });
-    }
-  });
 
-  app.get('/api/movies/detail', async (req, res) => {
-    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
-    if (!isValidArchiveId(id)) {
-      res.status(400).json({ error: 'Identificador de filme inválido.' });
+    const effectiveQuery = rawQuery
+      ? /filme\s+completo|document[áa]rio\s+completo/i.test(rawQuery)
+        ? rawQuery
+        : `${rawQuery} filme completo dublado`
+      : 'filme completo dublado grátis';
+
+    const cacheKey = `movies::${effectiveQuery.toLowerCase()}`;
+    const cached = searchCache.get(cacheKey);
+    if (cached && cached.expires > Date.now()) {
+      res.json({ query: rawQuery, effectiveQuery, videos: cached.data, source: cached.source });
       return;
     }
+
     try {
-      const movie = await internetArchiveProvider.getDetails(id);
-      res.json({ movie });
+      let videos = await searchYouTubeHtml(effectiveQuery, { freeMoviesOnly: true });
+      let source = 'youtube';
+      if (videos.length === 0) {
+        const rawFallback = await searchYouTubeFallback(effectiveQuery);
+        videos = rawFallback.filter((v) => v.durationSeconds === 0 || v.durationSeconds >= 25 * 60);
+        source = 'fallback';
+      }
+      if (videos.length > 0) {
+        searchCache.set(cacheKey, { expires: Date.now() + 5 * 60 * 1000, data: videos, source });
+      }
+      res.json({ query: rawQuery, effectiveQuery, videos, source });
     } catch {
+      const rawFallback = await searchYouTubeFallback(effectiveQuery);
+      const filtered = rawFallback.filter(
+        (v) => v.durationSeconds === 0 || v.durationSeconds >= 25 * 60
+      );
+      if (filtered.length > 0) {
+        searchCache.set(cacheKey, {
+          expires: Date.now() + 5 * 60 * 1000,
+          data: filtered,
+          source: 'fallback',
+        });
+        res.json({ query: rawQuery, effectiveQuery, videos: filtered, source: 'fallback' });
+        return;
+      }
       res.status(502).json({
-        error: 'Não foi possível carregar os detalhes e o stream deste filme agora.',
+        error: 'Não foi possível buscar filmes gratuitos no YouTube agora. Tente novamente.',
+        videos: [],
       });
     }
   });
@@ -521,7 +615,11 @@ async function startServer() {
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
