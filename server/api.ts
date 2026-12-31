@@ -48,6 +48,24 @@ interface SearchPagePayload {
 const searchCache = new Map<string, { expires: number; data: SearchPagePayload }>();
 const suggestCache = new Map<string, { expires: number; data: string[] }>();
 const sponsorCache = new Map<string, { expires: number; data: SkipSegment[] }>();
+
+interface LyricLine {
+  time: number | null;
+  text: string;
+}
+
+interface LyricsPayload {
+  found: boolean;
+  trackName: string;
+  artistName: string;
+  synced: boolean;
+  source: 'lrclib' | 'lyrics.ovh' | '';
+  lines: LyricLine[];
+  plainText: string;
+  queryUsed: string;
+}
+
+const lyricsCache = new Map<string, { expires: number; data: LyricsPayload }>();
 let cachedInnerTubeKey: { key: string; expires: number } | null = null;
 
 function jsonResponse(body: unknown, status = 200, cacheControl = 'no-store'): Response {
@@ -559,6 +577,290 @@ async function fetchSponsorBlockSegments(videoId: string): Promise<SkipSegment[]
 }
 
 
+function cleanMusicText(raw: string): string {
+  return raw
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(
+      /\((?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|clipe\s*oficial|[áa]udio\s*oficial|v[íi]deo\s*oficial|ao\s*vivo|live|lyrics?|letra|traduzid[oa]|tradu[çc][ãa]o|hd|4k|remaster(?:ed)?(?:\s*\d{4})?|explicit|clean|vers[ãa]o\s+[^)]+|acoustic|ac[úu]stico)[^)]*\)/gi,
+      ' '
+    )
+    .replace(/\((?:feat\.?|ft\.?|part\.?)\s+[^)]+\)/gi, ' ')
+    .replace(/\b(?:feat\.?|ft\.?|part\.?)\s+.+$/i, ' ')
+    .replace(/\s*\|\s*.+$/, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanChannelArtist(raw: string): string {
+  return raw
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(/VEVO$/i, '')
+    .replace(/\b(?:official|oficial|canal|channel|music)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitArtistTrack(rawTitle: string, rawArtist: string): { artist: string; track: string } {
+  const cleanedTitle = cleanMusicText(rawTitle);
+  const cleanedChannel = cleanChannelArtist(rawArtist);
+  const sepMatch = cleanedTitle.match(/^(.{2,60}?)\s[-–—]\s(.{2,120})$/);
+  if (sepMatch) {
+    return {
+      artist: sepMatch[1].trim(),
+      track: sepMatch[2].trim(),
+    };
+  }
+  return {
+    artist: cleanedChannel,
+    track: cleanedTitle || rawTitle.trim(),
+  };
+}
+
+function parseLrcLyrics(lrc: string): LyricLine[] {
+  const parsed: LyricLine[] = [];
+  let offsetSec = 0;
+  const rawLines = lrc.split(/\r?\n/);
+  for (const row of rawLines) {
+    const offsetMatch = row.trim().match(/^\[offset:\s*([+-]?\d+)\s*\]$/i);
+    if (offsetMatch) {
+      const ms = Number.parseInt(offsetMatch[1], 10);
+      if (Number.isFinite(ms) && Math.abs(ms) <= 60000) {
+        offsetSec = ms / 1000;
+      }
+      continue;
+    }
+
+    const match = row.match(/^((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+)(.*)$/);
+    if (!match) continue;
+    const tagBlock = match[1];
+    const lyricText = match[2].trim();
+    const tags = tagBlock.match(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g);
+    if (!tags) continue;
+    for (const tag of tags) {
+      const tMatch = tag.match(/\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/);
+      if (!tMatch) continue;
+      const mins = Number.parseInt(tMatch[1], 10);
+      const secs = Number.parseInt(tMatch[2], 10);
+      const fracRaw = tMatch[3] || '0';
+      const frac =
+        fracRaw.length === 3
+          ? Number.parseInt(fracRaw, 10) / 1000
+          : fracRaw.length === 2
+            ? Number.parseInt(fracRaw, 10) / 100
+            : Number.parseInt(fracRaw, 10) / 10;
+      const rawTime = mins * 60 + secs + frac - offsetSec;
+      const time = Number(Math.max(0, rawTime).toFixed(2));
+      parsed.push({ time, text: lyricText });
+    }
+  }
+  return parsed.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+}
+
+function parsePlainLyrics(plain: string): LyricLine[] {
+  return plain.split(/\r?\n/).map((line) => ({ time: null, text: line.trim() }));
+}
+
+interface LrcLibRecord {
+  trackName?: string;
+  artistName?: string;
+  duration?: number;
+  instrumental?: boolean;
+  plainLyrics?: string | null;
+  syncedLyrics?: string | null;
+}
+
+function buildLyricsResult(record: LrcLibRecord, queryUsed: string): LyricsPayload | null {
+  if (record.instrumental) return null;
+  const syncedRaw = typeof record.syncedLyrics === 'string' ? record.syncedLyrics.trim() : '';
+  const plainRaw = typeof record.plainLyrics === 'string' ? record.plainLyrics.trim() : '';
+
+  if (syncedRaw) {
+    const lines = parseLrcLyrics(syncedRaw);
+    if (lines.some((l) => l.text.length > 0)) {
+      const plainText = plainRaw || lines.map((l) => l.text).join('\n');
+      return {
+        found: true,
+        trackName: (record.trackName || '').slice(0, 160),
+        artistName: (record.artistName || '').slice(0, 120),
+        synced: true,
+        source: 'lrclib',
+        lines,
+        plainText,
+        queryUsed,
+      };
+    }
+  }
+
+  if (plainRaw) {
+    const lines = parsePlainLyrics(plainRaw);
+    if (lines.some((l) => l.text.length > 0)) {
+      return {
+        found: true,
+        trackName: (record.trackName || '').slice(0, 160),
+        artistName: (record.artistName || '').slice(0, 120),
+        synced: false,
+        source: 'lrclib',
+        lines,
+        plainText: plainRaw,
+        queryUsed,
+      };
+    }
+  }
+
+  return null;
+}
+
+async function fetchTrackLyrics(
+  rawTitle: string,
+  rawArtist: string,
+  durationSec: number,
+  manualQuery: string
+): Promise<LyricsPayload> {
+  const { artist, track } = splitArtistTrack(rawTitle, rawArtist);
+  const queryUsed = manualQuery || [track, artist].filter(Boolean).join(' ').trim() || rawTitle;
+
+  const scoreCandidate = (item: LrcLibRecord): number => {
+    if (item.instrumental) return -1000;
+    if (!item.syncedLyrics && !item.plainLyrics) return -1000;
+    let score = 0;
+    if (item.syncedLyrics) score += 40;
+    if (item.plainLyrics) score += 10;
+    const itemTrack = (item.trackName || '').toLowerCase();
+    const itemArtist = (item.artistName || '').toLowerCase();
+    const targetTrack = (manualQuery || track).toLowerCase();
+    const targetArtist = artist.toLowerCase();
+    if (targetTrack && (itemTrack.includes(targetTrack) || targetTrack.includes(itemTrack))) {
+      score += 25;
+    }
+    if (targetArtist && (itemArtist.includes(targetArtist) || targetArtist.includes(itemArtist))) {
+      score += 25;
+    }
+    if (durationSec > 0 && typeof item.duration === 'number' && item.duration > 0) {
+      const diff = Math.abs(item.duration - durationSec);
+      if (diff <= 2.5) score += 45;
+      else if (diff <= 6) score += 30;
+      else if (diff <= 14) score += 15;
+      else if (diff > 35) score -= 20;
+    }
+    return score;
+  };
+
+  let bestExactFallback: { payload: LyricsPayload; score: number } | null = null;
+
+  if (!manualQuery && artist && track) {
+    try {
+      const params = new URLSearchParams({
+        track_name: track,
+        artist_name: artist,
+      });
+      if (durationSec > 0) params.set('duration', String(Math.round(durationSec)));
+      const res = await fetch(`https://lrclib.net/api/get?${params.toString()}`, {
+        headers: { 'User-Agent': 'CronosMusic/1.0' },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) {
+        const item = (await res.json()) as LrcLibRecord;
+        const built = buildLyricsResult(item, queryUsed);
+        if (built) {
+          const closeDuration =
+            durationSec <= 0 ||
+            (typeof item.duration === 'number' && Math.abs(item.duration - durationSec) <= 3);
+          if (built.synced && closeDuration) {
+            return built;
+          }
+          bestExactFallback = { payload: built, score: scoreCandidate(item) };
+        }
+      }
+    } catch {
+      // Fall through to LRCLIB search
+    }
+  }
+
+  const searchQueries = Array.from(
+    new Set(
+      manualQuery
+        ? [manualQuery]
+        : [
+            [track, artist].filter(Boolean).join(' ').trim(),
+            track,
+            cleanMusicText(rawTitle),
+          ].filter((q) => q.length >= 2)
+    )
+  );
+
+  for (const q of searchQueries) {
+    try {
+      const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {
+        headers: { 'User-Agent': 'CronosMusic/1.0' },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!res.ok) continue;
+      const list = (await res.json()) as unknown;
+      if (!Array.isArray(list) || list.length === 0) continue;
+
+      const sorted = (list as LrcLibRecord[])
+        .map((item) => ({ item, score: scoreCandidate(item) }))
+        .filter((entry) => entry.score > -500)
+        .sort((a, b) => b.score - a.score);
+
+      for (const candidate of sorted) {
+        if (bestExactFallback && bestExactFallback.score >= candidate.score) {
+          return bestExactFallback.payload;
+        }
+        const built = buildLyricsResult(candidate.item, queryUsed);
+        if (built) return built;
+      }
+    } catch {
+      // Try next fallback query
+    }
+  }
+
+  if (bestExactFallback) {
+    return bestExactFallback.payload;
+  }
+
+  if (!manualQuery && artist && track) {
+    try {
+      const res = await fetch(
+        `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(track)}`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (res.ok) {
+        const json = (await res.json()) as { lyrics?: string };
+        const plain = typeof json.lyrics === 'string' ? json.lyrics.trim() : '';
+        if (plain) {
+          const lines = parsePlainLyrics(plain);
+          if (lines.some((l) => l.text.length > 0)) {
+            return {
+              found: true,
+              trackName: track.slice(0, 160),
+              artistName: artist.slice(0, 120),
+              synced: false,
+              source: 'lyrics.ovh',
+              lines,
+              plainText: plain,
+              queryUsed,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through to not-found response
+    }
+  }
+
+  return {
+    found: false,
+    trackName: track.slice(0, 160),
+    artistName: artist.slice(0, 120),
+    synced: false,
+    source: '',
+    lines: [],
+    plainText: '',
+    queryUsed,
+  };
+}
+
 /**
  * Shared Web Request/Response handler for all `/api/*` endpoints.
  * Used identically by Express (`server.ts`) and Netlify Functions v2 (`netlify/functions/api.ts`).
@@ -573,6 +875,36 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
   if (pathname === '/api/health') {
     return jsonResponse({ ok: true });
+  }
+
+  if (pathname === '/api/lyrics') {
+    const rawTitle = (url.searchParams.get('title') || '').trim().slice(0, 200);
+    const rawArtist = (url.searchParams.get('artist') || '').trim().slice(0, 120);
+    const manualQuery = (url.searchParams.get('q') || '').trim().slice(0, 140);
+    const rawDur = Number.parseFloat(url.searchParams.get('duration') || '0');
+    const durationSec = Number.isFinite(rawDur) && rawDur > 0 && rawDur <= 36000 ? rawDur : 0;
+
+    if (!rawTitle && !manualQuery) {
+      return jsonResponse({ error: 'Informe o título da música.' }, 400);
+    }
+
+    const cacheKey = `${manualQuery.toLowerCase()}::${rawTitle.toLowerCase()}::${rawArtist.toLowerCase()}::${Math.round(durationSec / 5)}`;
+    const cached = lyricsCache.get(cacheKey);
+    if (cached && cached.expires > Date.now()) {
+      return jsonResponse(cached.data, 200, 'public, max-age=600, s-maxage=1800');
+    }
+
+    const result = await fetchTrackLyrics(rawTitle, rawArtist, durationSec, manualQuery);
+    if (lyricsCache.size > 200) {
+      const oldestKey = lyricsCache.keys().next().value;
+      if (oldestKey) lyricsCache.delete(oldestKey);
+    }
+    lyricsCache.set(cacheKey, {
+      expires: Date.now() + (result.found ? 30 : 5) * 60 * 1000,
+      data: result,
+    });
+
+    return jsonResponse(result, 200, 'public, max-age=600, s-maxage=1800');
   }
 
   if (pathname === '/api/youtube/suggest') {

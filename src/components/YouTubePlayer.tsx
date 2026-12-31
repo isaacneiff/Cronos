@@ -14,6 +14,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  Music2,
   Pause,
   Play,
   Plus,
@@ -31,6 +32,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { LyricsPanel } from './LyricsPanel';
 import type {
   SkipCategory,
   SkipSegment,
@@ -253,6 +255,13 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   const [dimScreen, setDimScreen] = useState(false);
   const [showIosTips, setShowIosTips] = useState(false);
   const [showMiniVideoInMusicMode, setShowMiniVideoInMusicMode] = useState(false);
+  const [showLyrics, setShowLyrics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('cronos_show_lyrics_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   const [downloadingCover, setDownloadingCover] = useState(false);
   const [coverDownloaded, setCoverDownloaded] = useState(false);
@@ -332,6 +341,14 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       // Ignore storage failures
     }
   }, [keepAwake]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cronos_show_lyrics_v1', showLyrics ? '1' : '0');
+    } catch {
+      // Ignore storage failures
+    }
+  }, [showLyrics]);
 
   useEffect(() => {
     setWakeLockSupported(
@@ -594,8 +611,12 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         awaitingNewTrackRef.current = false;
       }
 
-      if (Number.isFinite(t)) setCurrentTime(t);
-      if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+      if (Number.isFinite(t)) {
+        setCurrentTime((prev) => (Math.abs(t - prev) >= 0.05 ? t : prev));
+      }
+      if (Number.isFinite(dur) && dur > 0) {
+        setDuration((prev) => (Math.abs(dur - prev) >= 0.5 ? dur : prev));
+      }
 
       if (pState === 1) {
         hasStartedCurrentTrackRef.current = true;
@@ -657,7 +678,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           break;
         }
       }
-    }, 250);
+    }, 120);
 
     return () => window.clearInterval(timer);
   }, [isReady]);
@@ -1234,6 +1255,18 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  onClick={() => setShowLyrics((v) => !v)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[11px] font-medium transition-colors ${
+                    showLyrics
+                      ? 'bg-[#E5484D] text-white hover:bg-[#EF5A5F]'
+                      : 'bg-white/[0.06] text-[#D1D5DB] hover:bg-white/12 hover:text-white'
+                  }`}
+                >
+                  <Music2 className="h-3.5 w-3.5" />
+                  Letra
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowMiniVideoInMusicMode((v) => !v)}
                   className="inline-flex h-8 items-center gap-1.5 rounded-md bg-white/[0.06] px-2.5 text-[11px] font-medium text-[#D1D5DB] transition-colors hover:bg-white/12 hover:text-white"
                 >
@@ -1252,25 +1285,69 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
               </div>
             </div>
 
-            {!showMiniVideoInMusicMode && (
-              <div className="relative h-44 w-44 overflow-hidden rounded-2xl bg-[#13151A] shadow-2xl ring-1 ring-white/15 sm:h-56 sm:w-56">
-                <img
-                  src={video.thumbnail}
-                  alt={video.title}
-                  referrerPolicy="no-referrer"
-                  className={`h-full w-full object-cover transition-transform duration-700 ${
-                    isPlaying ? 'scale-[1.03]' : 'scale-100 opacity-85'
-                  }`}
+            {showLyrics && !showMiniVideoInMusicMode ? (
+              <div className="w-full max-w-lg">
+                <div className="mb-3 flex items-center gap-3 rounded-xl bg-white/[0.04] p-2.5 ring-1 ring-white/8">
+                  <img
+                    src={video.thumbnail}
+                    alt={video.title}
+                    referrerPolicy="no-referrer"
+                    className="h-12 w-12 shrink-0 rounded-lg object-cover"
+                  />
+                  <div className="min-w-0 flex-1 text-left">
+                    <h2 className="truncate font-display text-sm font-semibold text-[#F4F5F7]">
+                      {video.title}
+                    </h2>
+                    <p className="truncate text-xs text-[#969BA8]">{video.channelName}</p>
+                  </div>
+                </div>
+                <LyricsPanel
+                  videoId={video.videoId}
+                  title={video.title}
+                  artist={video.channelName}
+                  duration={video.durationSeconds || duration}
+                  currentTime={currentTime}
+                  onSeekTo={handleSeekTo}
+                  compact
                 />
               </div>
-            )}
+            ) : (
+              <>
+                {!showMiniVideoInMusicMode && (
+                  <div className="relative h-44 w-44 overflow-hidden rounded-2xl bg-[#13151A] shadow-2xl ring-1 ring-white/15 sm:h-56 sm:w-56">
+                    <img
+                      src={video.thumbnail}
+                      alt={video.title}
+                      referrerPolicy="no-referrer"
+                      className={`h-full w-full object-cover transition-transform duration-700 ${
+                        isPlaying ? 'scale-[1.03]' : 'scale-100 opacity-85'
+                      }`}
+                    />
+                  </div>
+                )}
 
-            <div className="mt-5 w-full max-w-md text-center">
-              <h2 className="line-clamp-2 font-display text-lg font-semibold leading-snug text-[#F4F5F7] sm:text-xl">
-                {video.title}
-              </h2>
-              <p className="mt-1 truncate text-sm text-[#969BA8]">{video.channelName}</p>
-            </div>
+                <div className="mt-5 w-full max-w-md text-center">
+                  <h2 className="line-clamp-2 font-display text-lg font-semibold leading-snug text-[#F4F5F7] sm:text-xl">
+                    {video.title}
+                  </h2>
+                  <p className="mt-1 truncate text-sm text-[#969BA8]">{video.channelName}</p>
+                </div>
+
+                {showLyrics && showMiniVideoInMusicMode && (
+                  <div className="mt-4 w-full max-w-lg">
+                    <LyricsPanel
+                      videoId={video.videoId}
+                      title={video.title}
+                      artist={video.channelName}
+                      duration={video.durationSeconds || duration}
+                      currentTime={currentTime}
+                      onSeekTo={handleSeekTo}
+                      compact
+                    />
+                  </div>
+                )}
+              </>
+            )}
 
             {/* Oversized thumb-friendly Music Controls */}
             <div className="mt-5 flex w-full max-w-xs items-center justify-between gap-1 sm:mt-6 sm:w-auto sm:max-w-none sm:justify-center sm:gap-4">
@@ -1567,6 +1644,20 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowLyrics((v) => !v)}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors sm:min-h-[36px] whitespace-nowrap shrink-0 ${
+              showLyrics
+                ? 'bg-[#E5484D]/20 text-[#FF8085] hover:bg-[#E5484D]/30'
+                : 'bg-[#181B22] text-[#F4F5F7] hover:bg-[#1E222B]'
+            }`}
+            title="Ver letra da música"
+          >
+            <Music2 className="h-3.5 w-3.5" />
+            Letra
+          </button>
+
+          <button
+            type="button"
             onClick={() => setMusicMode((v) => !v)}
             className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors sm:min-h-[36px] whitespace-nowrap shrink-0 ${
               musicMode
@@ -1769,6 +1860,20 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           </div>
         </div>
       </div>
+
+      {/* Video Mode Lyrics Panel */}
+      {showLyrics && !musicMode && (
+        <div className="mt-5">
+          <LyricsPanel
+            videoId={video.videoId}
+            title={video.title}
+            artist={video.channelName}
+            duration={video.durationSeconds || duration}
+            currentTime={currentTime}
+            onSeekTo={handleSeekTo}
+          />
+        </div>
+      )}
 
       {/* Segments List & Custom Skip Creator */}
       <div className="mt-6 grid gap-6 border-t border-white/10 pt-5 lg:grid-cols-2">
