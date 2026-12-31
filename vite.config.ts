@@ -15,10 +15,10 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Corto — YouTube sem patrocínios',
-          short_name: 'Corto',
+          name: 'CronosMusic',
+          short_name: 'CronosMusic',
           description:
-            'Pesquise e assista vídeos do YouTube pulando trechos patrocinados automaticamente, com histórico organizado na nuvem.',
+            'Ouça suas músicas favoritas com playlists personalizadas, capas próprias e reprodução contínua em segundo plano.',
           theme_color: '#0C0D10',
           background_color: '#0C0D10',
           display: 'standalone',
@@ -26,7 +26,7 @@ export default defineConfig(() => {
           start_url: '/',
           scope: '/',
           lang: 'pt-BR',
-          categories: ['entertainment', 'video', 'utilities'],
+          categories: ['music', 'entertainment', 'audio'],
           share_target: {
             action: '/',
             method: 'GET',
@@ -38,15 +38,15 @@ export default defineConfig(() => {
           },
           shortcuts: [
             {
-              name: 'Explorar vídeos',
-              short_name: 'Explorar',
-              url: '/?view=explore',
+              name: 'Início',
+              short_name: 'Início',
+              url: '/?view=home',
               icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
             {
-              name: 'Histórico organizado',
-              short_name: 'Histórico',
-              url: '/?view=history',
+              name: 'Minhas playlists',
+              short_name: 'Playlists',
+              url: '/?view=playlists',
               icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
             },
           ],

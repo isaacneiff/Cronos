@@ -84,6 +84,9 @@ service cloud.firestore {
         && data.totalSegmentsSkipped is number
         && data.totalSegmentsSkipped >= 0
         && data.totalSegmentsSkipped <= 99999999
+        && (!('favoriteGenres' in data) || (data.favoriteGenres is list && data.favoriteGenres.size() <= 12))
+        && (!('favoriteArtists' in data) || (data.favoriteArtists is list && data.favoriteArtists.size() <= 16))
+        && (!('musicOnboardingDone' in data) || data.musicOnboardingDone is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -174,6 +177,15 @@ service cloud.firestore {
         && data.coverThumbnail is string
         && data.coverThumbnail.size() <= 300
         && (data.coverThumbnail == '' || data.coverThumbnail.matches('^https://.*$'))
+        && (!('customCover' in data) || (
+          data.customCover is string
+          && data.customCover.size() <= 60000
+          && (
+            data.customCover == ''
+            || data.customCover.matches('^https://.*$')
+            || data.customCover.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+          )
+        ))
         && data.itemCount is number
         && data.itemCount >= 0
         && data.itemCount <= 500
@@ -235,6 +247,9 @@ service cloud.firestore {
           'playbackRate',
           'totalSecondsSkipped',
           'totalSegmentsSkipped',
+          'favoriteGenres',
+          'favoriteArtists',
+          'musicOnboardingDone',
           'createdAt',
           'updatedAt'
         ])
@@ -257,6 +272,9 @@ service cloud.firestore {
           'playbackRate',
           'totalSecondsSkipped',
           'totalSegmentsSkipped',
+          'favoriteGenres',
+          'favoriteArtists',
+          'musicOnboardingDone',
           'updatedAt'
         ]);
 
@@ -491,6 +509,7 @@ service cloud.firestore {
           'name',
           'description',
           'coverThumbnail',
+          'customCover',
           'itemCount',
           'createdAt',
           'updatedAt'
@@ -508,10 +527,11 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: edit metadata (name / description)
+          // Action: edit metadata (name / description / customCover)
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name',
             'description',
+            'customCover',
             'updatedAt'
           ])
           // Action: sync cover / item count after item add/remove

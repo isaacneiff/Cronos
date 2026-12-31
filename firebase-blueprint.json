@@ -35,6 +35,18 @@
           "type": "number",
           "description": "Total acumulado de trechos pulados."
         },
+        "favoriteGenres": {
+          "type": "array",
+          "description": "Estilos musicais favoritos selecionados pelo usuário."
+        },
+        "favoriteArtists": {
+          "type": "array",
+          "description": "Artistas favoritos salvos pelo usuário."
+        },
+        "musicOnboardingDone": {
+          "type": "boolean",
+          "description": "Indica se a seleção inicial de estilos já foi concluída."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -263,6 +275,11 @@
         "coverThumbnail": {
           "type": "string",
           "maxLength": 300
+        },
+        "customCover": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Foto personalizada comprimida (data URL JPEG/WebP/PNG ou URL https) da capa da playlist."
         },
         "itemCount": {
           "type": "number"

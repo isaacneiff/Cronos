@@ -551,7 +551,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       ms.metadata = new MediaMetadata({
         title: video.title,
         artist: video.channelName,
-        album: musicMode ? 'Corto · Música' : 'Corto',
+        album: musicMode ? 'CronosMusic' : 'CronosMusic · Vídeo',
         artwork: [
           { src: mqThumb, sizes: '320x180', type: 'image/jpeg' },
           { src: video.thumbnail || hqThumb, sizes: '480x360', type: 'image/jpeg' },
@@ -1556,7 +1556,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           )}
 
           <p className="mt-4 text-[11px] leading-relaxed text-[#666C7A]">
-            O Corto pula automaticamente trechos patrocinados via SponsorBlock e usa o player sem cookies para reduzir rastreamento. Anúncios nativos pré-roll dentro do iframe do YouTube são controlados pelo próprio YouTube no navegador.
+            O CronosMusic pula automaticamente trechos patrocinados via SponsorBlock e usa o player sem cookies para reduzir rastreamento. Anúncios nativos pré-roll dentro do iframe do YouTube são controlados pelo próprio YouTube no navegador.
           </p>
         </div>
 

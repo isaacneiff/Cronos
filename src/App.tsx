@@ -22,8 +22,6 @@ import type {
   MusicPreferences,
   Playlist,
   PlaylistItem,
-  PodcastEpisode,
-  PodcastShow,
   SearchHistoryItem,
   SkipCategory,
   SkipSegment,
@@ -94,10 +92,12 @@ import { PlaylistsView } from './components/PlaylistsView';
 import { PlaylistPickerModal } from './components/PlaylistPickerModal';
 import { HomeView } from './components/HomeView';
 import { isPhoneOrTabletOS } from './lib/device';
+import { CronosLogo } from './components/CronosLogo';
 import {
   buildQueryFromPreferenceChip,
   hasMusicPreferences,
   loadMusicPreferences,
+  sanitizeMusicPreferences,
   saveMusicPreferences,
 } from './lib/musicPrefs';
 
@@ -164,18 +164,9 @@ export default function App() {
   const [movieError, setMovieError] = useState('');
   const moviesBootedRef = useRef(false);
 
-  // Mobile-only (iPhone / Android) native HTML5 <audio> player for local files & open podcasts
+  // Mobile-only (iPhone / Android) native HTML5 <audio> player for local music files
   const isMobileOS = useMemo(() => isPhoneOrTabletOS(), []);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [podcasts, setPodcasts] = useState<PodcastShow[]>([]);
-  const [podcastQuery, setPodcastQuery] = useState('');
-  const [isLoadingPodcasts, setIsLoadingPodcasts] = useState(false);
-  const [podcastError, setPodcastError] = useState('');
-  const [selectedPodcast, setSelectedPodcast] = useState<PodcastShow | null>(null);
-  const [podcastEpisodes, setPodcastEpisodes] = useState<PodcastEpisode[]>([]);
-  const [isLoadingEpisodes, setIsLoadingEpisodes] = useState(false);
-  const [episodesError, setEpisodesError] = useState('');
-  const podcastsBootedRef = useRef(false);
 
   const [localTracks, setLocalTracks] = useState<AudioTrack[]>([]);
   const localObjectUrlsRef = useRef<Set<string>>(new Set());
@@ -247,7 +238,40 @@ export default function App() {
             fetchPlaylists(user.uid),
           ]);
           if (cancelled) return;
-          setPreferences(prefs);
+          const localMusic = loadMusicPreferences();
+          const hasCloudMusic =
+            prefs.musicOnboardingDone === true ||
+            (Array.isArray(prefs.favoriteGenres) && prefs.favoriteGenres.length > 0) ||
+            (Array.isArray(prefs.favoriteArtists) && prefs.favoriteArtists.length > 0);
+          if (hasCloudMusic) {
+            const resolvedMusic = saveMusicPreferences(
+              sanitizeMusicPreferences({
+                genres: prefs.favoriteGenres,
+                artists: prefs.favoriteArtists,
+                onboardingDone: prefs.musicOnboardingDone ?? true,
+                updatedAtMs: Date.now(),
+              })
+            );
+            setMusicPrefs(resolvedMusic);
+            setPreferences({
+              ...prefs,
+              favoriteGenres: resolvedMusic.genres,
+              favoriteArtists: resolvedMusic.artists,
+              musicOnboardingDone: true,
+            });
+          } else if (localMusic.onboardingDone) {
+            const mergedPrefs: UserPreferences = {
+              ...prefs,
+              favoriteGenres: localMusic.genres,
+              favoriteArtists: localMusic.artists,
+              musicOnboardingDone: true,
+            };
+            setMusicPrefs(localMusic);
+            setPreferences(mergedPrefs);
+            persistUserPreferences(user.uid, mergedPrefs).catch(() => {});
+          } else {
+            setPreferences(prefs);
+          }
           setWatchHistory(watches);
           setSearchHistory(searches);
           setPlaylists(cloudPlaylists);
@@ -606,6 +630,20 @@ export default function App() {
       const saved = saveMusicPreferences(next);
       setMusicPrefs(saved);
       homeRecsBootedRef.current = true;
+      setPreferences((prev) => {
+        const merged: UserPreferences = {
+          ...prev,
+          favoriteGenres: saved.genres,
+          favoriteArtists: saved.artists,
+          musicOnboardingDone: true,
+        };
+        if (user) {
+          persistUserPreferences(user.uid, merged).catch((err) => {
+            if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
+          });
+        }
+        return merged;
+      });
       const firstChip =
         saved.genres.length > 0
           ? { type: 'genre' as const, value: saved.genres[0], key: `genre:${saved.genres[0]}` }
@@ -624,7 +662,7 @@ export default function App() {
       }
       showToast('Preferências musicais salvas.');
     },
-    [fetchHomeRecommendations, showToast]
+    [user, fetchHomeRecommendations, showToast]
   );
 
   const searchMovies = useCallback(async (queryText: string) => {
@@ -657,56 +695,6 @@ export default function App() {
       searchMovies('');
     }
   }, [view, searchMovies]);
-
-  const searchPodcasts = useCallback(async (queryText: string) => {
-    const clean = queryText.trim();
-    setPodcastQuery(clean);
-    setIsLoadingPodcasts(true);
-    setPodcastError('');
-    try {
-      const res = await fetch(`/api/podcasts/search?q=${encodeURIComponent(clean)}`);
-      const data = (await res.json()) as { podcasts?: PodcastShow[]; error?: string };
-      if (!res.ok || !Array.isArray(data.podcasts)) {
-        throw new Error(data.error || 'Erro ao buscar podcasts abertos.');
-      }
-      setPodcasts(data.podcasts);
-    } catch (err) {
-      setPodcastError(
-        err instanceof Error ? err.message : 'Não foi possível carregar podcasts agora.'
-      );
-      setPodcasts([]);
-    } finally {
-      setIsLoadingPodcasts(false);
-    }
-  }, []);
-
-  const openPodcastShow = useCallback(async (show: PodcastShow) => {
-    setSelectedPodcast(show);
-    setPodcastEpisodes([]);
-    setEpisodesError('');
-    setIsLoadingEpisodes(true);
-    try {
-      const res = await fetch(`/api/podcasts/episodes?id=${encodeURIComponent(show.id)}`);
-      const data = (await res.json()) as { episodes?: PodcastEpisode[]; error?: string };
-      if (!res.ok || !Array.isArray(data.episodes)) {
-        throw new Error(data.error || 'Erro ao carregar episódios.');
-      }
-      setPodcastEpisodes(data.episodes);
-    } catch (err) {
-      setEpisodesError(
-        err instanceof Error ? err.message : 'Não foi possível carregar os episódios agora.'
-      );
-    } finally {
-      setIsLoadingEpisodes(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (isMobileOS && view === 'audio' && !podcastsBootedRef.current) {
-      podcastsBootedRef.current = true;
-      searchPodcasts('');
-    }
-  }, [isMobileOS, view, searchPodcasts]);
 
   // Clean up created local audio ObjectURLs on unmount
   useEffect(() => {
@@ -910,7 +898,7 @@ export default function App() {
       ms.metadata = new MediaMetadata({
         title: activeAudioTrack.title,
         artist: activeAudioTrack.artist,
-        album: activeAudioTrack.source === 'local' ? 'Corto · Arquivo local' : 'Corto · Podcast',
+        album: 'CronosMusic · Arquivo local',
         artwork: [
           { src: resolveArtwork(activeAudioTrack.artwork), sizes: '512x512', type: 'image/png' },
         ],
@@ -978,12 +966,6 @@ export default function App() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (view === 'audio' && isMobileOS) {
-      setSelectedPodcast(null);
-      podcastsBootedRef.current = true;
-      searchPodcasts(searchInput);
-      return;
-    }
     if (view === 'movies') {
       const directId = extractYouTubeVideoId(searchInput);
       if (directId) {
@@ -1287,10 +1269,10 @@ export default function App() {
   );
 
   const handleCreatePlaylist = useCallback(
-    async (name: string, description: string): Promise<Playlist | null> => {
+    async (name: string, description: string, customCover = ''): Promise<Playlist | null> => {
       if (user) {
         try {
-          const created = await createPlaylistDoc(user.uid, name, description);
+          const created = await createPlaylistDoc(user.uid, name, description, customCover);
           setPlaylists((prev) => [created, ...prev]);
           setPlaylistItemsById((prev) => ({ ...prev, [created.id]: [] }));
           showToast(`Playlist "${created.name}" criada.`);
@@ -1310,6 +1292,7 @@ export default function App() {
         name: name.trim().slice(0, 80),
         description: description.trim().slice(0, 240),
         coverThumbnail: '',
+        customCover: customCover.trim(),
         itemCount: 0,
         createdAtMs: now,
         updatedAtMs: now,
@@ -1327,11 +1310,19 @@ export default function App() {
   );
 
   const handleUpdatePlaylist = useCallback(
-    async (playlistId: string, name: string, description: string) => {
+    async (playlistId: string, name: string, description: string, customCover?: string) => {
       const safeName = name.trim().slice(0, 80);
       const safeDesc = description.trim().slice(0, 240);
       const nextPlaylists = playlists.map((p) =>
-        p.id === playlistId ? { ...p, name: safeName, description: safeDesc, updatedAtMs: Date.now() } : p
+        p.id === playlistId
+          ? {
+              ...p,
+              name: safeName,
+              description: safeDesc,
+              ...(typeof customCover === 'string' ? { customCover: customCover.trim() } : {}),
+              updatedAtMs: Date.now(),
+            }
+          : p
       );
       setPlaylists(nextPlaylists);
       setActivePlaylistQueue((prev) =>
@@ -1339,7 +1330,7 @@ export default function App() {
       );
       if (user) {
         try {
-          await updatePlaylistMetadataDoc(playlistId, safeName, safeDesc);
+          await updatePlaylistMetadataDoc(playlistId, safeName, safeDesc, customCover);
           showToast('Playlist atualizada.');
         } catch (err) {
           if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
@@ -1657,7 +1648,7 @@ export default function App() {
     { id: 'playlists', label: 'Playlists', icon: ListMusic },
     { id: 'explore', label: 'Explorar', icon: Compass },
     { id: 'movies', label: 'Filmes', icon: Film, desktopOnly: true },
-    { id: 'audio', label: 'Áudio', icon: Headphones, hidden: !isMobileOS },
+    { id: 'audio', label: 'Locais', icon: Headphones, hidden: !isMobileOS },
     { id: 'watch', label: 'Tocando agora', icon: Play, hidden: !currentVideo, desktopOnly: true },
     { id: 'history', label: 'Histórico', icon: History },
     { id: 'settings', label: 'Ajustes de pulos', icon: SlidersHorizontal, desktopOnly: true },
@@ -1678,30 +1669,34 @@ export default function App() {
 
   return (
     <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-[#0C0D10] text-[#F4F5F7]">
-      {/* Top Bar: pt-safe sits OUTSIDE the fixed 56px row so iPhone notch never squishes controls */}
+      {/* Top Bar: pt-safe sits OUTSIDE the compact h-12/h-14 row so iPhone notch never bloats standalone mode */}
       <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0C0D10]/95 pt-safe backdrop-blur-md">
-        <div className="flex h-14 items-center justify-between gap-2 px-2.5 sm:px-4 lg:h-16 lg:gap-8 lg:px-6">
+        <div className="flex h-12 items-center justify-between gap-1.5 px-2.5 sm:gap-3 sm:px-4 lg:h-14 lg:gap-6 lg:px-6">
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label="Abrir navegação"
-              className="hidden h-9 w-9 items-center justify-center rounded-lg text-[#969BA8] hover:bg-white/8 hover:text-white"
+              className="hidden h-8 w-8 items-center justify-center rounded-lg text-[#969BA8] hover:bg-white/8 hover:text-white"
             >
-              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
             <button
               type="button"
               onClick={() => setView('home')}
-              className="font-display text-base font-bold tracking-tight text-[#F4F5F7] sm:text-xl whitespace-nowrap shrink-0"
+              aria-label="CronosMusic - Início"
+              className="flex items-center gap-1.5 whitespace-nowrap shrink-0 text-[#F4F5F7] transition-opacity hover:opacity-90"
             >
-              Corto
+              <CronosLogo className="h-6 w-6 shrink-0 sm:h-7 sm:w-7" />
+              <span className="font-display text-[13px] font-bold tracking-tight max-[359px]:hidden sm:text-base">
+                CronosMusic
+              </span>
             </button>
           </div>
 
-          <form onSubmit={handleSearchSubmit} className="flex min-w-0 flex-1 max-w-2xl">
+          <form onSubmit={handleSearchSubmit} className="flex min-w-0 flex-1 max-w-xl">
             <div className="relative flex min-w-0 flex-1 items-center">
-              <Search className="pointer-events-none absolute left-2.5 h-4 w-4 text-[#666C7A] sm:left-3" />
+              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#666C7A] sm:h-4 sm:w-4 sm:left-3" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -1710,11 +1705,9 @@ export default function App() {
                 placeholder={
                   view === 'movies'
                     ? 'Buscar filme grátis...'
-                    : view === 'audio' && isMobileOS
-                      ? 'Buscar podcast...'
-                      : 'Buscar música, artista ou link...'
+                    : 'Buscar música ou link...'
                 }
-                className="h-9 w-full min-w-0 rounded-l-lg border border-r-0 border-white/10 bg-[#13151A] pr-7 pl-8 text-base text-[#F4F5F7] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25 sm:h-10 sm:pr-8 sm:pl-9 sm:text-sm"
+                className="h-8 w-full min-w-0 rounded-lg border border-white/10 bg-[#13151A] pr-7 pl-8 text-[16px] text-[#F4F5F7] placeholder:text-[13px] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25 sm:h-9 sm:rounded-r-none sm:border-r-0 sm:pr-8 sm:pl-9 sm:text-sm sm:placeholder:text-sm"
               />
               {searchInput && (
                 <button
@@ -1731,10 +1724,9 @@ export default function App() {
               type="submit"
               disabled={isSearching}
               aria-label="Buscar"
-              className="inline-flex h-9 items-center justify-center rounded-r-lg border border-white/10 bg-[#181B22] px-2.5 text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#222631] disabled:opacity-60 sm:h-10 sm:px-4 whitespace-nowrap shrink-0"
+              className="hidden h-9 items-center justify-center rounded-r-lg border border-white/10 bg-[#181B22] px-3.5 text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#222631] disabled:opacity-60 sm:inline-flex whitespace-nowrap shrink-0"
             >
-              <Search className="h-4 w-4 sm:hidden" />
-              <span className="hidden sm:inline">Buscar</span>
+              Buscar
             </button>
           </form>
 
@@ -1743,7 +1735,7 @@ export default function App() {
               type="button"
               onClick={() => setView('settings')}
               aria-label="Ajustes de pulos"
-              className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors lg:hidden ${
+              className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors lg:hidden ${
                 view === 'settings'
                   ? 'bg-[#181B22] text-[#E5484D]'
                   : 'text-[#969BA8] hover:bg-white/8 hover:text-white'
@@ -1759,10 +1751,10 @@ export default function App() {
                     src={user.photoURL}
                     alt={user.displayName || 'Perfil'}
                     referrerPolicy="no-referrer"
-                    className="h-8 w-8 rounded-full object-cover ring-1 ring-white/15"
+                    className="h-7 w-7 rounded-full object-cover ring-1 ring-white/15 sm:h-8 sm:w-8"
                   />
                 ) : (
-                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1E222B] text-xs font-semibold text-white">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1E222B] text-xs font-semibold text-white sm:h-8 sm:w-8">
                     {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
                   </div>
                 )}
@@ -1771,7 +1763,7 @@ export default function App() {
                   onClick={handleSignOut}
                   disabled={authBusy}
                   title="Sair"
-                  className="hidden h-9 items-center gap-1.5 rounded-lg bg-[#181B22] px-3 text-xs font-medium text-[#969BA8] transition-colors hover:bg-[#1E222B] hover:text-white sm:inline-flex whitespace-nowrap shrink-0"
+                  className="hidden h-8 items-center gap-1.5 rounded-lg bg-[#181B22] px-3 text-xs font-medium text-[#969BA8] transition-colors hover:bg-[#1E222B] hover:text-white sm:inline-flex whitespace-nowrap shrink-0"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   Sair
@@ -1782,7 +1774,7 @@ export default function App() {
                 type="button"
                 onClick={handleSignIn}
                 disabled={authBusy}
-                className="h-9 rounded-lg bg-[#E5484D] px-2.5 text-xs font-medium text-white transition-colors hover:bg-[#EF5A5F] disabled:opacity-60 sm:px-4 whitespace-nowrap shrink-0"
+                className="h-8 rounded-lg bg-[#E5484D] px-2.5 text-xs font-medium text-white transition-colors hover:bg-[#EF5A5F] disabled:opacity-60 sm:px-3.5 whitespace-nowrap shrink-0"
               >
                 Entrar
               </button>
@@ -1795,8 +1787,8 @@ export default function App() {
         {/* Sidebar Navigation (Desktop fixed rail + Mobile overlay) */}
         <aside
           className={`${
-            mobileMenuOpen ? 'fixed inset-y-16 left-0 z-20 flex' : 'hidden'
-          } w-60 shrink-0 flex-col justify-between border-r border-white/8 bg-[#0C0D10] p-4 lg:sticky lg:top-16 lg:flex lg:h-[calc(100vh-4rem)]`}
+            mobileMenuOpen ? 'fixed inset-y-12 left-0 z-20 flex' : 'hidden'
+          } w-60 shrink-0 flex-col justify-between border-r border-white/8 bg-[#0C0D10] p-4 lg:sticky lg:top-14 lg:flex lg:h-[calc(100vh-3.5rem)]`}
         >
           <div className="flex flex-col gap-6 overflow-y-auto">
             <nav className="flex flex-col gap-1" aria-label="Navegação principal">
@@ -1867,7 +1859,7 @@ export default function App() {
         {mobileMenuOpen && (
           <div
             onClick={() => setMobileMenuOpen(false)}
-            className="fixed inset-0 top-14 z-10 bg-black/60 lg:hidden"
+            className="fixed inset-0 top-12 z-10 bg-black/60 lg:hidden"
             aria-hidden="true"
           />
         )}
@@ -2147,14 +2139,6 @@ export default function App() {
 
           {isMobileOS && view === 'audio' && (
             <AudioPlayerView
-              podcasts={podcasts}
-              podcastQuery={podcastQuery}
-              isLoadingPodcasts={isLoadingPodcasts}
-              podcastError={podcastError}
-              selectedShow={selectedPodcast}
-              episodes={podcastEpisodes}
-              isLoadingEpisodes={isLoadingEpisodes}
-              episodesError={episodesError}
               localTracks={localTracks}
               activeTrack={activeAudioTrack}
               isPlaying={isAudioPlaying}
@@ -2163,9 +2147,6 @@ export default function App() {
               playbackRate={audioPlaybackRate}
               hasPrev={activeAudioIndex > 0}
               hasNext={activeAudioIndex >= 0 && activeAudioIndex < audioQueue.length - 1}
-              onSearchPodcasts={searchPodcasts}
-              onSelectShow={openPodcastShow}
-              onBackToShows={() => setSelectedPodcast(null)}
               onPlayTrack={handlePlayAudioTrack}
               onTogglePlay={handleToggleAudioPlay}
               onSeekBy={handleSeekAudioBy}
@@ -2258,7 +2239,7 @@ export default function App() {
           }}
           onError={() => {
             setIsAudioPlaying(false);
-            showToast('Não foi possível reproduzir este arquivo ou episódio no iPhone.');
+            showToast('Não foi possível reproduzir este arquivo de áudio neste aparelho.');
           }}
           onEnded={handleNextAudioTrack}
           aria-hidden="true"

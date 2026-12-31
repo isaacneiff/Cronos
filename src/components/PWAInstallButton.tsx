@@ -15,7 +15,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
       return (
         <div className="flex items-center gap-3 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">
           <Smartphone className="h-4 w-4 shrink-0" />
-          <span>O Corto já está aberto como aplicativo instalado neste dispositivo.</span>
+          <span>O CronosMusic já está aberto como aplicativo instalado neste dispositivo.</span>
         </div>
       );
     }
@@ -44,7 +44,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
           <div className="flex items-start justify-between gap-3">
             <div>
               <h3 className="font-display text-base font-semibold text-[#F4F5F7]">
-                Instalar o Corto no dispositivo
+                Instalar o CronosMusic no dispositivo
               </h3>
               <p className="mt-1 text-xs text-[#969BA8]">
                 Abra o player em tela própria, fora do navegador, com acesso direto na tela inicial.
@@ -77,7 +77,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
               </li>
               <li className="flex items-start gap-2.5">
                 <span className="mt-0.5 font-mono text-[#E5484D]">3.</span>
-                <span>Confirme em <strong>Adicionar</strong> e abra o ícone Corto fora do Safari.</span>
+                <span>Confirme em <strong>Adicionar</strong> e abra o ícone CronosMusic fora do Safari.</span>
               </li>
             </ol>
           ) : isAndroid ? (
@@ -96,7 +96,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
               <li className="flex items-start gap-2.5">
                 <span className="mt-0.5 font-mono text-[#E5484D]">3.</span>
                 <span>
-                  Depois você também pode compartilhar qualquer link direto do YouTube para abrir no Corto.
+                  Depois você também pode compartilhar qualquer link direto do YouTube para abrir no CronosMusic.
                 </span>
               </li>
             </ol>
@@ -137,7 +137,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
           type="button"
           onClick={handleClick}
           aria-label="Instalar aplicativo"
-          className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#181B22] text-[#F4F5F7] transition-colors hover:bg-[#222631] lg:hidden shrink-0"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#181B22] text-[#F4F5F7] transition-colors hover:bg-[#222631] lg:hidden shrink-0"
         >
           <Download className="h-4 w-4" />
         </button>
@@ -154,7 +154,7 @@ export function PWAInstallButton({ variant = 'sidebar' }: PWAInstallButtonProps)
             <Smartphone className="mt-0.5 h-5 w-5 shrink-0 text-[#E5484D]" />
             <div>
               <p className="text-sm font-medium text-[#F4F5F7]">
-                Usar o Corto fora do navegador
+                Usar o CronosMusic fora do navegador
               </p>
               <p className="mt-0.5 text-xs leading-relaxed text-[#969BA8]">
                 Instale na tela inicial do celular ou computador. No Android, você também pode compartilhar vídeos direto do app do YouTube para abrir aqui.

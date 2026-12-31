@@ -118,7 +118,8 @@ export function HomeView({
   onNavigate,
 }: HomeViewProps) {
   const configured = hasMusicPreferences(musicPrefs);
-  const [editingPrefs, setEditingPrefs] = useState(!configured);
+  const onboardingComplete = musicPrefs.onboardingDone || configured;
+  const [editingPrefs, setEditingPrefs] = useState(!onboardingComplete);
   const [draftGenres, setDraftGenres] = useState<string[]>(musicPrefs.genres);
   const [draftArtists, setDraftArtists] = useState<string[]>(musicPrefs.artists);
   const [artistInput, setArtistInput] = useState('');
@@ -129,10 +130,10 @@ export function HomeView({
   }, [musicPrefs]);
 
   useEffect(() => {
-    if (!configured) {
-      setEditingPrefs(true);
+    if (onboardingComplete) {
+      setEditingPrefs(false);
     }
-  }, [configured]);
+  }, [onboardingComplete]);
 
   const tasteChips = useMemo<TasteChip[]>(() => {
     const chips: TasteChip[] = [];
@@ -194,6 +195,7 @@ export function HomeView({
     const saved: MusicPreferences = {
       genres: draftGenres,
       artists: nextArtists,
+      onboardingDone: true,
       updatedAtMs: Date.now(),
     };
     setArtistInput('');
@@ -561,7 +563,7 @@ export function HomeView({
                 >
                   <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-[#0C0D10]">
                     <TrackThumbnail
-                      src={playlist.coverThumbnail}
+                      src={playlist.customCover || playlist.coverThumbnail}
                       alt={playlist.name}
                       className="h-full w-full object-cover"
                     />
@@ -667,9 +669,9 @@ export function HomeView({
         </section>
       )}
 
-      {/* Secondary Quick Access to Videos, Movies & Mobile Audio */}
+      {/* Secondary Quick Access to Videos, Movies & Mobile Local Audio */}
       <section aria-label="Outras seções" className="border-t border-white/8 pt-6">
-        <p className="mb-3 text-xs font-medium text-[#666C7A]">Também no Corto</p>
+        <p className="mb-3 text-xs font-medium text-[#666C7A]">Também no CronosMusic</p>
         <div
           className={`grid grid-cols-1 gap-3 ${
             isMobileOS ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
@@ -713,8 +715,8 @@ export function HomeView({
                 <Headphones className="h-4 w-4" />
               </span>
               <div className="min-w-0">
-                <p className="text-sm font-medium text-[#F4F5F7]">Áudio local e podcasts</p>
-                <p className="truncate text-xs text-[#969BA8]">Reprodução nativa com tela bloqueada</p>
+                <p className="text-sm font-medium text-[#F4F5F7]">Músicas do aparelho</p>
+                <p className="truncate text-xs text-[#969BA8]">Arquivos locais com tela bloqueada</p>
               </div>
             </button>
           )}

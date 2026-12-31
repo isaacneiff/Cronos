@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Camera,
   ListMusic,
   Pencil,
   Play,
@@ -13,14 +14,20 @@ import {
 } from 'lucide-react';
 import type { Playlist, PlaylistItem } from '../types';
 import { extractYouTubeVideoId, formatRelativeDate, LIMITS } from '../lib/validation';
+import { compressPlaylistCover } from '../lib/imageUpload';
 
 interface PlaylistsViewProps {
   playlists: Playlist[];
   playlistItemsById: Record<string, PlaylistItem[]>;
   isSignedIn: boolean;
   onEnsureItemsLoaded: (playlistId: string) => void;
-  onCreatePlaylist: (name: string, description: string) => Promise<Playlist | null>;
-  onUpdatePlaylist: (playlistId: string, name: string, description: string) => Promise<void>;
+  onCreatePlaylist: (name: string, description: string, customCover?: string) => Promise<Playlist | null>;
+  onUpdatePlaylist: (
+    playlistId: string,
+    name: string,
+    description: string,
+    customCover?: string
+  ) => Promise<void>;
   onDeletePlaylist: (playlistId: string) => Promise<void>;
   onAddVideoById: (playlist: Playlist, videoId: string) => Promise<boolean>;
   onRemoveVideo: (playlist: Playlist, videoId: string) => Promise<void>;
@@ -47,6 +54,7 @@ export function PlaylistsView({
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const [newCover, setNewCover] = useState('');
   const [formError, setFormError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -54,6 +62,9 @@ export function PlaylistsView({
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
+  const [editCover, setEditCover] = useState<string | undefined>(undefined);
+  const [coverError, setCoverError] = useState('');
+  const [processingCover, setProcessingCover] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [addUrlInput, setAddUrlInput] = useState('');
   const [addUrlError, setAddUrlError] = useState('');
@@ -70,6 +81,37 @@ export function PlaylistsView({
     }
   }, [selectedId, playlistItemsById, onEnsureItemsLoaded]);
 
+  const handleCoverFileSelect = async (
+    file: File | undefined,
+    mode: 'create' | 'edit' | 'quick'
+  ) => {
+    if (!file) return;
+    setCoverError('');
+    setFormError('');
+    setProcessingCover(true);
+    try {
+      const compressed = await compressPlaylistCover(file);
+      if (mode === 'create') {
+        setNewCover(compressed);
+      } else if (mode === 'edit') {
+        setEditCover(compressed);
+      } else if (selectedPlaylist) {
+        await onUpdatePlaylist(
+          selectedPlaylist.id,
+          selectedPlaylist.name,
+          selectedPlaylist.description,
+          compressed
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Não foi possível processar a imagem.';
+      if (mode === 'create') setFormError(msg);
+      else setCoverError(msg);
+    } finally {
+      setProcessingCover(false);
+    }
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newName.trim();
@@ -80,9 +122,10 @@ export function PlaylistsView({
     setFormError('');
     setBusy(true);
     try {
-      const created = await onCreatePlaylist(clean, newDesc.trim());
+      const created = await onCreatePlaylist(clean, newDesc.trim(), newCover);
       setNewName('');
       setNewDesc('');
+      setNewCover('');
       setShowCreateForm(false);
       if (created) setSelectedId(created.id);
     } finally {
@@ -97,8 +140,10 @@ export function PlaylistsView({
     if (!clean) return;
     setBusy(true);
     try {
-      await onUpdatePlaylist(selectedPlaylist.id, clean, editDesc.trim());
+      await onUpdatePlaylist(selectedPlaylist.id, clean, editDesc.trim(), editCover);
       setEditing(false);
+      setEditCover(undefined);
+      setCoverError('');
     } finally {
       setBusy(false);
     }
@@ -143,19 +188,85 @@ export function PlaylistsView({
 
         {/* Playlist Header */}
         <div className="mt-3 flex flex-col gap-4 border-b border-white/10 pb-5 sm:flex-row sm:items-start">
-          <div className="aspect-video w-full overflow-hidden rounded-xl bg-[#181B22] ring-1 ring-white/10 sm:w-52 sm:shrink-0">
-            {selectedPlaylist.coverThumbnail ? (
-              <img
-                src={selectedPlaylist.coverThumbnail}
-                alt={selectedPlaylist.name}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div className="flex h-full w-full items-center justify-center">
-                <ListMusic className="h-9 w-9 text-[#666C7A]" />
-              </div>
-            )}
+          <div className="flex flex-col items-start gap-2 sm:w-44 sm:shrink-0">
+            <div className="group relative aspect-square w-36 overflow-hidden rounded-xl bg-[#181B22] ring-1 ring-white/10 sm:w-44">
+              {(editing && editCover !== undefined
+                ? editCover || selectedPlaylist.coverThumbnail
+                : selectedPlaylist.customCover || selectedPlaylist.coverThumbnail) ? (
+                <img
+                  src={
+                    editing && editCover !== undefined
+                      ? editCover || selectedPlaylist.coverThumbnail
+                      : selectedPlaylist.customCover || selectedPlaylist.coverThumbnail
+                  }
+                  alt={selectedPlaylist.name}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center">
+                  <ListMusic className="h-9 w-9 text-[#666C7A]" />
+                </div>
+              )}
+
+              <label
+                className="absolute inset-0 flex cursor-pointer flex-col items-center justify-center gap-1 bg-black/55 opacity-0 transition-opacity hover:opacity-100 focus-within:opacity-100"
+                title="Escolher foto da playlist"
+              >
+                <Camera className="h-5 w-5 text-white" />
+                <span className="text-[11px] font-medium text-white">
+                  {processingCover ? 'Salvando...' : 'Trocar foto'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={processingCover}
+                  className="sr-only"
+                  onChange={(e) => {
+                    handleCoverFileSelect(e.target.files?.[0], editing ? 'edit' : 'quick');
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-md bg-[#181B22] px-2.5 text-[11px] font-medium text-[#D1D5DB] transition-colors hover:bg-[#222631] hover:text-white whitespace-nowrap">
+                <Camera className="h-3.5 w-3.5 text-[#E5484D]" />
+                <span>{processingCover ? 'Processando...' : 'Adicionar foto'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={processingCover}
+                  className="sr-only"
+                  onChange={(e) => {
+                    handleCoverFileSelect(e.target.files?.[0], editing ? 'edit' : 'quick');
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              {(editing ? Boolean(editCover) : Boolean(selectedPlaylist.customCover)) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (editing) {
+                      setEditCover('');
+                    } else {
+                      await onUpdatePlaylist(
+                        selectedPlaylist.id,
+                        selectedPlaylist.name,
+                        selectedPlaylist.description,
+                        ''
+                      );
+                    }
+                  }}
+                  className="text-[11px] text-[#969BA8] hover:text-[#EF5A5F]"
+                >
+                  Remover
+                </button>
+              )}
+            </div>
+            {coverError && <p className="text-[11px] text-[#E5484D]">{coverError}</p>}
           </div>
 
           <div className="min-w-0 flex-1">
@@ -168,7 +279,7 @@ export function PlaylistsView({
                   <p className="mt-1 text-sm text-[#969BA8]">{selectedPlaylist.description}</p>
                 )}
                 <p className="mt-1.5 font-mono text-xs text-[#666C7A] tabular-nums">
-                  {items.length} vídeo{items.length === 1 ? '' : 's'} · Atualizada{' '}
+                  {items.length} faixa{items.length === 1 ? '' : 's'} · Atualizada{' '}
                   {formatRelativeDate(selectedPlaylist.updatedAtMs).toLowerCase()}
                 </p>
 
@@ -196,6 +307,8 @@ export function PlaylistsView({
                     onClick={() => {
                       setEditName(selectedPlaylist.name);
                       setEditDesc(selectedPlaylist.description);
+                      setEditCover(selectedPlaylist.customCover || '');
+                      setCoverError('');
                       setEditing(true);
                     }}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#181B22] px-3 text-xs font-medium text-[#969BA8] hover:bg-[#222631] hover:text-white whitespace-nowrap shrink-0"
@@ -265,7 +378,11 @@ export function PlaylistsView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditing(false)}
+                    onClick={() => {
+                      setEditing(false);
+                      setEditCover(undefined);
+                      setCoverError('');
+                    }}
                     className="min-h-[38px] rounded-lg px-3 text-xs text-[#969BA8] hover:text-white"
                   >
                     Cancelar
@@ -440,32 +557,75 @@ export function PlaylistsView({
       {showCreateForm && (
         <form
           onSubmit={handleCreateSubmit}
-          className="mt-4 space-y-3 rounded-xl border border-white/10 bg-[#13151A] p-4"
+          className="mt-4 space-y-4 rounded-xl border border-white/10 bg-[#13151A] p-4"
         >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="block text-xs text-[#969BA8]">
-              Nome da playlist
-              <input
-                type="text"
-                autoFocus
-                maxLength={LIMITS.playlistNameMaxLength}
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="Ex: Treino, Lo-Fi para estudar..."
-                className="mt-1 h-10 w-full rounded-lg border border-white/10 bg-[#0C0D10] px-3 text-base text-[#F4F5F7] placeholder:text-[#666C7A] outline-none focus:border-[#E5484D] sm:text-sm"
-              />
-            </label>
-            <label className="block text-xs text-[#969BA8]">
-              Descrição (opcional)
-              <input
-                type="text"
-                maxLength={LIMITS.playlistDescMaxLength}
-                value={newDesc}
-                onChange={(e) => setNewDesc(e.target.value)}
-                placeholder="Sobre o que é esta lista..."
-                className="mt-1 h-10 w-full rounded-lg border border-white/10 bg-[#0C0D10] px-3 text-base text-[#F4F5F7] placeholder:text-[#666C7A] outline-none focus:border-white/25 sm:text-sm"
-              />
-            </label>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+            <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-start sm:gap-2">
+              <div className="relative h-20 w-20 overflow-hidden rounded-xl bg-[#0C0D10] ring-1 ring-white/10">
+                {newCover ? (
+                  <img
+                    src={newCover}
+                    alt="Prévia da capa"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-[#666C7A]">
+                    <Camera className="h-6 w-6" />
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+                <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-md bg-[#181B22] px-2.5 text-xs font-medium text-[#D1D5DB] hover:bg-[#222631] hover:text-white whitespace-nowrap">
+                  <Camera className="h-3.5 w-3.5 text-[#E5484D]" />
+                  <span>{processingCover ? 'Salvando...' : newCover ? 'Trocar foto' : 'Escolher foto'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={processingCover}
+                    className="sr-only"
+                    onChange={(e) => {
+                      handleCoverFileSelect(e.target.files?.[0], 'create');
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {newCover && (
+                  <button
+                    type="button"
+                    onClick={() => setNewCover('')}
+                    className="text-left text-[11px] text-[#969BA8] hover:text-[#EF5A5F]"
+                  >
+                    Remover
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid min-w-0 flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block text-xs text-[#969BA8]">
+                Nome da playlist
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={LIMITS.playlistNameMaxLength}
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Ex: Treino, Lo-Fi para estudar..."
+                  className="mt-1 h-10 w-full rounded-lg border border-white/10 bg-[#0C0D10] px-3 text-base text-[#F4F5F7] placeholder:text-[#666C7A] outline-none focus:border-[#E5484D] sm:text-sm"
+                />
+              </label>
+              <label className="block text-xs text-[#969BA8]">
+                Descrição (opcional)
+                <input
+                  type="text"
+                  maxLength={LIMITS.playlistDescMaxLength}
+                  value={newDesc}
+                  onChange={(e) => setNewDesc(e.target.value)}
+                  placeholder="Sobre o que é esta lista..."
+                  className="mt-1 h-10 w-full rounded-lg border border-white/10 bg-[#0C0D10] px-3 text-base text-[#F4F5F7] placeholder:text-[#666C7A] outline-none focus:border-white/25 sm:text-sm"
+                />
+              </label>
+            </div>
           </div>
           {formError && <p className="text-xs text-[#E5484D]">{formError}</p>}
           <div className="flex items-center justify-end gap-2">
@@ -473,6 +633,7 @@ export function PlaylistsView({
               type="button"
               onClick={() => {
                 setShowCreateForm(false);
+                setNewCover('');
                 setFormError('');
               }}
               className="min-h-[38px] rounded-lg px-3 text-xs text-[#969BA8] hover:text-white"
@@ -481,7 +642,7 @@ export function PlaylistsView({
             </button>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || processingCover}
               className="min-h-[38px] rounded-lg bg-[#E5484D] px-4 text-xs font-medium text-white hover:bg-[#EF5A5F] disabled:opacity-60"
             >
               Criar playlist
@@ -507,10 +668,10 @@ export function PlaylistsView({
               onClick={() => setSelectedId(playlist.id)}
               className="group overflow-hidden rounded-xl border border-white/8 bg-[#13151A] text-left transition-colors hover:border-white/18 hover:bg-[#161921]"
             >
-              <div className="relative aspect-video w-full overflow-hidden bg-[#181B22]">
-                {playlist.coverThumbnail ? (
+              <div className="relative aspect-square w-full overflow-hidden bg-[#181B22]">
+                {playlist.customCover || playlist.coverThumbnail ? (
                   <img
-                    src={playlist.coverThumbnail}
+                    src={playlist.customCover || playlist.coverThumbnail}
                     alt={playlist.name}
                     referrerPolicy="no-referrer"
                     loading="lazy"
@@ -522,7 +683,7 @@ export function PlaylistsView({
                   </div>
                 )}
                 <span className="absolute right-2 bottom-2 rounded bg-black/80 px-2 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums">
-                  {playlist.itemCount} vídeo{playlist.itemCount === 1 ? '' : 's'}
+                  {playlist.itemCount} faixa{playlist.itemCount === 1 ? '' : 's'}
                 </span>
               </div>
               <div className="p-3.5">

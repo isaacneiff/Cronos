@@ -37,6 +37,7 @@ import {
   sanitizeSkipCategories,
   sanitizeThumbnailUrl,
 } from './validation';
+import { isValidCustomCover } from './imageUpload';
 
 const LOCAL_KEYS = {
   prefs: 'corto_prefs_v1',
@@ -175,6 +176,14 @@ export async function fetchUserPreferences(uid: string): Promise<UserPreferences
       playbackRate: sanitizeNumber(data.playbackRate, 0.25, 2, 1),
       totalSecondsSkipped: sanitizeNumber(data.totalSecondsSkipped, 0, 99999999, 0),
       totalSegmentsSkipped: sanitizeNumber(data.totalSegmentsSkipped, 0, 99999999, 0),
+      favoriteGenres: Array.isArray(data.favoriteGenres)
+        ? data.favoriteGenres.filter((g): g is string => typeof g === 'string').slice(0, 12)
+        : undefined,
+      favoriteArtists: Array.isArray(data.favoriteArtists)
+        ? data.favoriteArtists.filter((a): a is string => typeof a === 'string').slice(0, 16)
+        : undefined,
+      musicOnboardingDone:
+        typeof data.musicOnboardingDone === 'boolean' ? data.musicOnboardingDone : undefined,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -188,7 +197,7 @@ export async function persistUserPreferences(
 ): Promise<void> {
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
-  const payload = {
+  const payload: Record<string, unknown> = {
     ownerId: uid,
     autoSkipEnabled: Boolean(prefs.autoSkipEnabled),
     privacyEmbed: Boolean(prefs.privacyEmbed),
@@ -197,6 +206,24 @@ export async function persistUserPreferences(
     totalSecondsSkipped: sanitizeNumber(prefs.totalSecondsSkipped, 0, 99999999, 0),
     totalSegmentsSkipped: sanitizeNumber(prefs.totalSegmentsSkipped, 0, 99999999, 0),
   };
+
+  if (Array.isArray(prefs.favoriteGenres)) {
+    payload.favoriteGenres = prefs.favoriteGenres
+      .filter((g): g is string => typeof g === 'string')
+      .map((g) => g.trim().slice(0, 40))
+      .filter(Boolean)
+      .slice(0, 12);
+  }
+  if (Array.isArray(prefs.favoriteArtists)) {
+    payload.favoriteArtists = prefs.favoriteArtists
+      .filter((a): a is string => typeof a === 'string')
+      .map((a) => a.trim().slice(0, 50))
+      .filter(Boolean)
+      .slice(0, 16);
+  }
+  if (typeof prefs.musicOnboardingDone === 'boolean') {
+    payload.musicOnboardingDone = prefs.musicOnboardingDone;
+  }
 
   try {
     if (isNewDoc === false) {
@@ -208,7 +235,7 @@ export async function persistUserPreferences(
     }
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      await updateDoc(ref, {
+      const updateFields: Record<string, unknown> = {
         autoSkipEnabled: payload.autoSkipEnabled,
         privacyEmbed: payload.privacyEmbed,
         skipCategories: payload.skipCategories,
@@ -216,7 +243,13 @@ export async function persistUserPreferences(
         totalSecondsSkipped: payload.totalSecondsSkipped,
         totalSegmentsSkipped: payload.totalSegmentsSkipped,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if ('favoriteGenres' in payload) updateFields.favoriteGenres = payload.favoriteGenres;
+      if ('favoriteArtists' in payload) updateFields.favoriteArtists = payload.favoriteArtists;
+      if ('musicOnboardingDone' in payload) {
+        updateFields.musicOnboardingDone = payload.musicOnboardingDone;
+      }
+      await updateDoc(ref, updateFields);
     } else {
       await setDoc(ref, {
         ...payload,
@@ -626,11 +659,13 @@ export async function fetchPlaylists(uid: string): Promise<Playlist[]> {
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
+      const rawCustom = typeof data.customCover === 'string' ? data.customCover : '';
       return {
         id: d.id,
         name: clampString(String(data.name || 'Playlist'), LIMITS.playlistNameMaxLength, 'Playlist'),
         description: clampString(String(data.description || ''), LIMITS.playlistDescMaxLength, ''),
         coverThumbnail: sanitizeCoverThumbnail(String(data.coverThumbnail || '')),
+        customCover: isValidCustomCover(rawCustom) ? rawCustom : '',
         itemCount: sanitizeNumber(data.itemCount, 0, 500, 0),
         createdAtMs: toMillis(data.createdAt),
         updatedAtMs: toMillis(data.updatedAt),
@@ -677,12 +712,14 @@ export async function fetchPlaylistItems(
 export async function createPlaylistDoc(
   uid: string,
   name: string,
-  description: string
+  description: string,
+  customCover = ''
 ): Promise<Playlist> {
   const id = makeSafePlaylistId(uid);
   const path = `playlists/${id}`;
   const safeName = clampString(name, LIMITS.playlistNameMaxLength, 'Nova playlist');
   const safeDesc = clampString(description, LIMITS.playlistDescMaxLength, '');
+  const safeCustomCover = isValidCustomCover(customCover) ? customCover.trim() : '';
   const now = Date.now();
   try {
     await setDoc(doc(db, 'playlists', id), {
@@ -690,6 +727,7 @@ export async function createPlaylistDoc(
       name: safeName,
       description: safeDesc,
       coverThumbnail: '',
+      customCover: safeCustomCover,
       itemCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -699,6 +737,7 @@ export async function createPlaylistDoc(
       name: safeName,
       description: safeDesc,
       coverThumbnail: '',
+      customCover: safeCustomCover,
       itemCount: 0,
       createdAtMs: now,
       updatedAtMs: now,
@@ -712,17 +751,22 @@ export async function createPlaylistDoc(
 export async function updatePlaylistMetadataDoc(
   playlistId: string,
   name: string,
-  description: string
+  description: string,
+  customCover?: string
 ): Promise<void> {
   const path = `playlists/${playlistId}`;
   const safeName = clampString(name, LIMITS.playlistNameMaxLength, 'Playlist');
   const safeDesc = clampString(description, LIMITS.playlistDescMaxLength, '');
+  const updateData: Record<string, unknown> = {
+    name: safeName,
+    description: safeDesc,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof customCover === 'string') {
+    updateData.customCover = isValidCustomCover(customCover) ? customCover.trim() : '';
+  }
   try {
-    await updateDoc(doc(db, 'playlists', playlistId), {
-      name: safeName,
-      description: safeDesc,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'playlists', playlistId), updateData);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

@@ -1,8 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0C0D10"/>
-  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="4"/>
-  <!-- Minimalist play triangle with crisp diagonal "cut" representing Corto -->
-  <path d="M188 148 L368 256 L188 364 Z" fill="#E5484D"/>
-  <line x1="256" y1="116" x2="220" y2="396" stroke="#0C0D10" stroke-width="22" stroke-linecap="round"/>
-  <rect x="366" y="168" width="24" height="176" rx="12" fill="#F4F5F7"/>
+  <rect width="512" height="512" rx="116" fill="#0C0D10"/>
+  <circle cx="256" cy="256" r="158" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="22"/>
+  <path d="M256 98 A158 158 0 1 1 124 343" fill="none" stroke="#E5484D" stroke-width="26" stroke-linecap="round"/>
+  <path d="M222 184 L334 256 L222 328 Z" fill="#F4F5F7"/>
+  <circle cx="256" cy="98" r="18" fill="#E5484D"/>
 </svg>

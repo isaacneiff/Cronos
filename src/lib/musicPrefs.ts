@@ -29,48 +29,58 @@ export const MUSIC_GENRE_OPTIONS: GenreOption[] = [
 export const DEFAULT_MUSIC_PREFERENCES: MusicPreferences = {
   genres: [],
   artists: [],
+  onboardingDone: false,
   updatedAtMs: 0,
 };
+
+export function sanitizeMusicPreferences(input?: {
+  genres?: unknown;
+  artists?: unknown;
+  onboardingDone?: unknown;
+  updatedAtMs?: unknown;
+}): MusicPreferences {
+  const validIds = new Set(MUSIC_GENRE_OPTIONS.map((g) => g.id));
+  const genres = Array.isArray(input?.genres)
+    ? Array.from(
+        new Set(input.genres.filter((id): id is string => typeof id === 'string' && validIds.has(id)))
+      ).slice(0, 12)
+    : [];
+  const artists = Array.isArray(input?.artists)
+    ? Array.from(
+        new Set(
+          input.artists
+            .filter((a): a is string => typeof a === 'string')
+            .map((a) => a.trim().slice(0, 50))
+            .filter(Boolean)
+        )
+      ).slice(0, 16)
+    : [];
+  const hasAny = genres.length > 0 || artists.length > 0;
+  return {
+    genres,
+    artists,
+    onboardingDone: input?.onboardingDone === true || hasAny,
+    updatedAtMs: typeof input?.updatedAtMs === 'number' ? input.updatedAtMs : 0,
+  };
+}
 
 export function loadMusicPreferences(): MusicPreferences {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_MUSIC_PREFERENCES;
-    const parsed = JSON.parse(raw) as Partial<MusicPreferences>;
-    const validIds = new Set(MUSIC_GENRE_OPTIONS.map((g) => g.id));
-    const genres = Array.isArray(parsed.genres)
-      ? Array.from(
-          new Set(parsed.genres.filter((id): id is string => typeof id === 'string' && validIds.has(id)))
-        ).slice(0, 10)
-      : [];
-    const artists = Array.isArray(parsed.artists)
-      ? Array.from(
-          new Set(
-            parsed.artists
-              .filter((a): a is string => typeof a === 'string')
-              .map((a) => a.trim().slice(0, 50))
-              .filter(Boolean)
-          )
-        ).slice(0, 12)
-      : [];
-    return {
-      genres,
-      artists,
-      updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0,
-    };
+    return sanitizeMusicPreferences(JSON.parse(raw) as Partial<MusicPreferences>);
   } catch {
     return DEFAULT_MUSIC_PREFERENCES;
   }
 }
 
 export function saveMusicPreferences(prefs: MusicPreferences): MusicPreferences {
-  const next: MusicPreferences = {
-    genres: Array.from(new Set(prefs.genres)).slice(0, 10),
-    artists: Array.from(
-      new Set(prefs.artists.map((a) => a.trim().slice(0, 50)).filter(Boolean))
-    ).slice(0, 12),
+  const next = sanitizeMusicPreferences({
+    genres: prefs.genres,
+    artists: prefs.artists,
+    onboardingDone: true,
     updatedAtMs: Date.now(),
-  };
+  });
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {

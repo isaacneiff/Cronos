@@ -35,6 +35,9 @@ export interface UserPreferences {
   playbackRate: number;
   totalSecondsSkipped: number;
   totalSegmentsSkipped: number;
+  favoriteGenres?: string[];
+  favoriteArtists?: string[];
+  musicOnboardingDone?: boolean;
 }
 
 export interface WatchHistoryItem {
@@ -62,35 +65,13 @@ export interface SearchHistoryItem {
   searchedAtMs: number;
 }
 
-export interface PodcastShow {
-  id: string;
-  title: string;
-  author: string;
-  artwork: string;
-  genre: string;
-  episodeCount: number;
-}
-
-export interface PodcastEpisode {
-  id: string;
-  title: string;
-  description: string;
-  audioUrl: string;
-  duration: string;
-  durationSeconds: number;
-  publishedAt: string;
-  artwork: string;
-  showTitle: string;
-  author: string;
-}
-
 export interface AudioTrack {
   id: string;
   title: string;
   artist: string;
   artwork: string;
   audioUrl: string;
-  source: 'local' | 'podcast';
+  source: 'local';
   durationLabel?: string;
 }
 
@@ -111,6 +92,7 @@ export interface Playlist {
   name: string;
   description: string;
   coverThumbnail: string;
+  customCover?: string;
   itemCount: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -127,6 +109,7 @@ export interface ActivePlaylistQueue {
 export interface MusicPreferences {
   genres: string[];
   artists: string[];
+  onboardingDone: boolean;
   updatedAtMs: number;
 }
 
