@@ -62,7 +62,39 @@ export interface SearchHistoryItem {
   searchedAtMs: number;
 }
 
-export type AppView = 'explore' | 'movies' | 'watch' | 'history' | 'settings';
+export interface PodcastShow {
+  id: string;
+  title: string;
+  author: string;
+  artwork: string;
+  genre: string;
+  episodeCount: number;
+}
+
+export interface PodcastEpisode {
+  id: string;
+  title: string;
+  description: string;
+  audioUrl: string;
+  duration: string;
+  durationSeconds: number;
+  publishedAt: string;
+  artwork: string;
+  showTitle: string;
+  author: string;
+}
+
+export interface AudioTrack {
+  id: string;
+  title: string;
+  artist: string;
+  artwork: string;
+  audioUrl: string;
+  source: 'local' | 'podcast';
+  durationLabel?: string;
+}
+
+export type AppView = 'explore' | 'movies' | 'audio' | 'watch' | 'history' | 'settings';
 
 export const DEFAULT_FOLDERS = [
   'Assistidos',

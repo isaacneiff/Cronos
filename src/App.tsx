@@ -3,9 +3,11 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Compass,
   Film,
+  Headphones,
   History,
   LogOut,
   Menu,
+  Pause,
   Play,
   Search,
   SlidersHorizontal,
@@ -13,6 +15,9 @@ import {
 } from 'lucide-react';
 import type {
   AppView,
+  AudioTrack,
+  PodcastEpisode,
+  PodcastShow,
   SearchHistoryItem,
   SkipCategory,
   SkipSegment,
@@ -66,6 +71,8 @@ import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineBanner } from './components/OfflineBanner';
 import { MoviesView } from './components/MoviesView';
+import { AudioPlayerView } from './components/AudioPlayerView';
+import { isPhoneOrTabletOS } from './lib/device';
 
 const TOPIC_SHORTCUTS = [
   'Documentários',
@@ -94,6 +101,7 @@ export default function App() {
   const [searchError, setSearchError] = useState('');
 
   const [currentVideo, setCurrentVideo] = useState<VideoItem | null>(null);
+  const [playStack, setPlayStack] = useState<VideoItem[]>([]);
   const [sponsorSegments, setSponsorSegments] = useState<SkipSegment[]>([]);
   const [customSegments, setCustomSegments] = useState<SkipSegment[]>([]);
   const [loadingSegments, setLoadingSegments] = useState(false);
@@ -102,12 +110,34 @@ export default function App() {
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>([]);
 
-  // Free YouTube movies tab state
+  // Free full-length YouTube movies catalog state
   const [movies, setMovies] = useState<VideoItem[]>([]);
   const [movieQuery, setMovieQuery] = useState('');
   const [isLoadingMovies, setIsLoadingMovies] = useState(false);
   const [movieError, setMovieError] = useState('');
   const moviesBootedRef = useRef(false);
+
+  // Mobile-only (iPhone / Android) native HTML5 <audio> player for local files & open podcasts
+  const isMobileOS = useMemo(() => isPhoneOrTabletOS(), []);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [podcasts, setPodcasts] = useState<PodcastShow[]>([]);
+  const [podcastQuery, setPodcastQuery] = useState('');
+  const [isLoadingPodcasts, setIsLoadingPodcasts] = useState(false);
+  const [podcastError, setPodcastError] = useState('');
+  const [selectedPodcast, setSelectedPodcast] = useState<PodcastShow | null>(null);
+  const [podcastEpisodes, setPodcastEpisodes] = useState<PodcastEpisode[]>([]);
+  const [isLoadingEpisodes, setIsLoadingEpisodes] = useState(false);
+  const [episodesError, setEpisodesError] = useState('');
+  const podcastsBootedRef = useRef(false);
+
+  const [localTracks, setLocalTracks] = useState<AudioTrack[]>([]);
+  const localObjectUrlsRef = useRef<Set<string>>(new Set());
+  const [audioQueue, setAudioQueue] = useState<AudioTrack[]>([]);
+  const [activeAudioTrack, setActiveAudioTrack] = useState<AudioTrack | null>(null);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [audioCurrentTime, setAudioCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  const [audioPlaybackRate, setAudioPlaybackRate] = useState(1);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const initialLoadRef = useRef(false);
@@ -230,7 +260,13 @@ export default function App() {
   );
 
   const openVideo = useCallback(
-    async (video: VideoItem, defaultFolder = 'Assistidos') => {
+    async (video: VideoItem, defaultFolder = 'Assistidos', pushCurrentToStack = true) => {
+      if (pushCurrentToStack && currentVideo && currentVideo.videoId !== video.videoId) {
+        setPlayStack((prev) => [
+          currentVideo,
+          ...prev.filter((item) => item.videoId !== currentVideo.videoId),
+        ].slice(0, 30));
+      }
       setCurrentVideo(video);
       setView('watch');
       setMobileMenuOpen(false);
@@ -258,8 +294,12 @@ export default function App() {
       if (user) {
         try {
           const existing = watchHistory.find((w) => w.videoId === video.videoId);
-          const seed = existing || ({ folder: defaultFolder } as WatchHistoryItem);
-          const saved = await upsertWatchHistoryEntry(user.uid, video, seed);
+          const seedEntry =
+            existing ||
+            (defaultFolder !== 'Assistidos'
+              ? ({ folder: defaultFolder, note: '' } as WatchHistoryItem)
+              : undefined);
+          const saved = await upsertWatchHistoryEntry(user.uid, video, seedEntry);
           setWatchHistory((prev) => [saved, ...prev.filter((w) => w.videoId !== video.videoId)]);
         } catch (err) {
           if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
@@ -300,7 +340,7 @@ export default function App() {
         });
       }
     },
-    [user, watchHistory, showToast]
+    [user, watchHistory, currentVideo, showToast]
   );
 
   const performSearch = useCallback(
@@ -443,8 +483,285 @@ export default function App() {
     }
   }, [view, searchMovies]);
 
+  const searchPodcasts = useCallback(async (queryText: string) => {
+    const clean = queryText.trim();
+    setPodcastQuery(clean);
+    setIsLoadingPodcasts(true);
+    setPodcastError('');
+    try {
+      const res = await fetch(`/api/podcasts/search?q=${encodeURIComponent(clean)}`);
+      const data = (await res.json()) as { podcasts?: PodcastShow[]; error?: string };
+      if (!res.ok || !Array.isArray(data.podcasts)) {
+        throw new Error(data.error || 'Erro ao buscar podcasts abertos.');
+      }
+      setPodcasts(data.podcasts);
+    } catch (err) {
+      setPodcastError(
+        err instanceof Error ? err.message : 'Não foi possível carregar podcasts agora.'
+      );
+      setPodcasts([]);
+    } finally {
+      setIsLoadingPodcasts(false);
+    }
+  }, []);
+
+  const openPodcastShow = useCallback(async (show: PodcastShow) => {
+    setSelectedPodcast(show);
+    setPodcastEpisodes([]);
+    setEpisodesError('');
+    setIsLoadingEpisodes(true);
+    try {
+      const res = await fetch(`/api/podcasts/episodes?id=${encodeURIComponent(show.id)}`);
+      const data = (await res.json()) as { episodes?: PodcastEpisode[]; error?: string };
+      if (!res.ok || !Array.isArray(data.episodes)) {
+        throw new Error(data.error || 'Erro ao carregar episódios.');
+      }
+      setPodcastEpisodes(data.episodes);
+    } catch (err) {
+      setEpisodesError(
+        err instanceof Error ? err.message : 'Não foi possível carregar os episódios agora.'
+      );
+    } finally {
+      setIsLoadingEpisodes(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isMobileOS && view === 'audio' && !podcastsBootedRef.current) {
+      podcastsBootedRef.current = true;
+      searchPodcasts('');
+    }
+  }, [isMobileOS, view, searchPodcasts]);
+
+  // Clean up created local audio ObjectURLs on unmount
+  useEffect(() => {
+    const urls = localObjectUrlsRef.current;
+    return () => {
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      urls.clear();
+    };
+  }, []);
+
+  const handlePlayAudioTrack = useCallback((track: AudioTrack, queue: AudioTrack[]) => {
+    setAudioQueue(queue);
+    setActiveAudioTrack(track);
+    setAudioCurrentTime(0);
+    setAudioDuration(0);
+    const el = audioRef.current;
+    if (el) {
+      if (el.src !== track.audioUrl) {
+        el.src = track.audioUrl;
+      }
+      el.playbackRate = audioPlaybackRate;
+      el.play().catch(() => {
+        setIsAudioPlaying(false);
+      });
+    }
+  }, [audioPlaybackRate]);
+
+  const handleToggleAudioPlay = useCallback(() => {
+    const el = audioRef.current;
+    if (!el || !activeAudioTrack) return;
+    if (el.paused) {
+      el.play().catch(() => setIsAudioPlaying(false));
+    } else {
+      el.pause();
+    }
+  }, [activeAudioTrack]);
+
+  const handleSeekAudioBy = useCallback((delta: number) => {
+    const el = audioRef.current;
+    if (!el) return;
+    const max = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 999999;
+    el.currentTime = Math.max(0, Math.min(max, el.currentTime + delta));
+    setAudioCurrentTime(el.currentTime);
+  }, []);
+
+  const handleSeekAudioTo = useCallback((seconds: number) => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.currentTime = Math.max(0, seconds);
+    setAudioCurrentTime(el.currentTime);
+  }, []);
+
+  const activeAudioIndex = useMemo(() => {
+    if (!activeAudioTrack) return -1;
+    return audioQueue.findIndex((t) => t.id === activeAudioTrack.id);
+  }, [audioQueue, activeAudioTrack]);
+
+  const handlePrevAudioTrack = useCallback(() => {
+    const el = audioRef.current;
+    if (el && el.currentTime > 3) {
+      el.currentTime = 0;
+      setAudioCurrentTime(0);
+      return;
+    }
+    if (activeAudioIndex > 0) {
+      handlePlayAudioTrack(audioQueue[activeAudioIndex - 1], audioQueue);
+    } else if (el) {
+      el.currentTime = 0;
+      setAudioCurrentTime(0);
+    }
+  }, [activeAudioIndex, audioQueue, handlePlayAudioTrack]);
+
+  const handleNextAudioTrack = useCallback(() => {
+    if (activeAudioIndex >= 0 && activeAudioIndex < audioQueue.length - 1) {
+      handlePlayAudioTrack(audioQueue[activeAudioIndex + 1], audioQueue);
+    }
+  }, [activeAudioIndex, audioQueue, handlePlayAudioTrack]);
+
+  const handleChangeAudioRate = useCallback((rate: number) => {
+    setAudioPlaybackRate(rate);
+    if (audioRef.current) {
+      audioRef.current.playbackRate = rate;
+    }
+  }, []);
+
+  const handleAddLocalFiles = useCallback(
+    (files: FileList) => {
+      const added: AudioTrack[] = [];
+      Array.from(files).forEach((file) => {
+        const objectUrl = URL.createObjectURL(file);
+        localObjectUrlsRef.current.add(objectUrl);
+        const cleanTitle = file.name.replace(/\.[^/.]+$/, '');
+        added.push({
+          id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          title: cleanTitle || file.name,
+          artist: 'Áudio local do aparelho',
+          artwork: '/pwa-512x512.png',
+          audioUrl: objectUrl,
+          source: 'local',
+        });
+      });
+      if (added.length === 0) return;
+      setLocalTracks((prev) => {
+        const next = [...added, ...prev];
+        if (!activeAudioTrack) {
+          setTimeout(() => handlePlayAudioTrack(added[0], next), 0);
+        }
+        return next;
+      });
+      showToast(
+        `${added.length} arquivo${added.length > 1 ? 's' : ''} pronto${added.length > 1 ? 's' : ''} para tela bloqueada.`
+      );
+    },
+    [activeAudioTrack, handlePlayAudioTrack, showToast]
+  );
+
+  const handleRemoveLocalTrack = useCallback(
+    (id: string) => {
+      setLocalTracks((prev) => {
+        const target = prev.find((t) => t.id === id);
+        if (target && localObjectUrlsRef.current.has(target.audioUrl)) {
+          URL.revokeObjectURL(target.audioUrl);
+          localObjectUrlsRef.current.delete(target.audioUrl);
+        }
+        return prev.filter((t) => t.id !== id);
+      });
+      if (activeAudioTrack?.id === id) {
+        if (audioRef.current) {
+          audioRef.current.pause();
+          audioRef.current.removeAttribute('src');
+          audioRef.current.load();
+        }
+        setActiveAudioTrack(null);
+        setIsAudioPlaying(false);
+        setAudioCurrentTime(0);
+        setAudioDuration(0);
+      }
+    },
+    [activeAudioTrack]
+  );
+
+  const handleCloseAudioBar = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
+    }
+    setActiveAudioTrack(null);
+    setIsAudioPlaying(false);
+    setAudioCurrentTime(0);
+    setAudioDuration(0);
+  }, []);
+
+  // Native Media Session binding for iPhone / Android lock screen when playing <audio>
+  useEffect(() => {
+    if (!isMobileOS || !activeAudioTrack) return;
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      ms.metadata = new MediaMetadata({
+        title: activeAudioTrack.title,
+        artist: activeAudioTrack.artist,
+        album: activeAudioTrack.source === 'local' ? 'Corto · Arquivo local' : 'Corto · Podcast',
+        artwork: [
+          { src: activeAudioTrack.artwork || '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+        ],
+      });
+    } catch {
+      // Ignore unsupported environments
+    }
+    const safeSet = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Ignore unsupported action
+      }
+    };
+    safeSet('play', () => audioRef.current?.play().catch(() => {}));
+    safeSet('pause', () => audioRef.current?.pause());
+    safeSet('seekbackward', (d) => handleSeekAudioBy(-(d.seekOffset || 15)));
+    safeSet('seekforward', (d) => handleSeekAudioBy(d.seekOffset || 30));
+    safeSet('seekto', (d) => {
+      if (typeof d.seekTime === 'number') handleSeekAudioTo(d.seekTime);
+    });
+    safeSet('previoustrack', () => handlePrevAudioTrack());
+    safeSet('nexttrack', () => handleNextAudioTrack());
+
+    return () => {
+      safeSet('play', null);
+      safeSet('pause', null);
+      safeSet('seekbackward', null);
+      safeSet('seekforward', null);
+      safeSet('seekto', null);
+      safeSet('previoustrack', null);
+      safeSet('nexttrack', null);
+    };
+  }, [
+    isMobileOS,
+    activeAudioTrack,
+    handleSeekAudioBy,
+    handleSeekAudioTo,
+    handlePrevAudioTrack,
+    handleNextAudioTrack,
+  ]);
+
+  useEffect(() => {
+    if (!isMobileOS || !activeAudioTrack) return;
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    navigator.mediaSession.playbackState = isAudioPlaying ? 'playing' : 'paused';
+    if (audioDuration > 0 && 'setPositionState' in navigator.mediaSession) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: audioDuration,
+          playbackRate: audioPlaybackRate || 1,
+          position: Math.min(audioDuration, Math.max(0, audioCurrentTime)),
+        });
+      } catch {
+        // Ignore invalid position state
+      }
+    }
+  }, [isMobileOS, activeAudioTrack, isAudioPlaying, audioCurrentTime, audioDuration, audioPlaybackRate]);
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (view === 'audio' && isMobileOS) {
+      setSelectedPodcast(null);
+      podcastsBootedRef.current = true;
+      searchPodcasts(searchInput);
+      return;
+    }
     if (view === 'movies') {
       const directId = extractYouTubeVideoId(searchInput);
       if (directId) {
@@ -733,19 +1050,39 @@ export default function App() {
       }));
   }, [currentVideo, searchResults, watchHistory]);
 
-  const handleVideoEnded = useCallback(() => {
+  const handleNextVideo = useCallback(() => {
     if (upNextVideos.length > 0) {
       openVideo(upNextVideos[0]);
     }
   }, [upNextVideos, openVideo]);
 
+  const handlePrevVideo = useCallback(() => {
+    if (playStack.length > 0) {
+      const [previous, ...rest] = playStack;
+      setPlayStack(rest);
+      openVideo(previous, 'Assistidos', false);
+    }
+  }, [playStack, openVideo]);
+
+  const handleVideoEnded = useCallback(() => {
+    handleNextVideo();
+  }, [handleNextVideo]);
+
   const navItems: Array<{ id: AppView; label: string; icon: typeof Compass; hidden?: boolean }> = [
     { id: 'explore', label: 'Explorar', icon: Compass },
     { id: 'movies', label: 'Filmes', icon: Film },
+    { id: 'audio', label: 'Áudio', icon: Headphones, hidden: !isMobileOS },
     { id: 'watch', label: 'Assistindo', icon: Play, hidden: !currentVideo },
     { id: 'history', label: 'Histórico', icon: History },
     { id: 'settings', label: 'Ajustes de pulos', icon: SlidersHorizontal },
   ];
+  const visibleNavItems = navItems.filter((i) => !i.hidden);
+  const mobileGridClass =
+    visibleNavItems.length >= 6
+      ? 'grid-cols-6'
+      : visibleNavItems.length === 5
+        ? 'grid-cols-5'
+        : 'grid-cols-4';
 
   return (
     <div className="min-h-screen bg-[#0C0D10] text-[#F4F5F7]">
@@ -779,8 +1116,10 @@ export default function App() {
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder={
                 view === 'movies'
-                  ? 'Buscar filme grátis no YouTube...'
-                  : 'Pesquise ou cole link...'
+                  ? 'Buscar filme gratuito no YouTube...'
+                  : view === 'audio' && isMobileOS
+                    ? 'Buscar podcast aberto...'
+                    : 'Pesquise ou cole link...'
               }
               className="h-10 w-full rounded-l-lg border border-r-0 border-white/10 bg-[#13151A] pr-8 pl-9 text-sm text-[#F4F5F7] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25"
             />
@@ -1058,6 +1397,10 @@ export default function App() {
                     onAddCustomSkip={handleAddCustomSkip}
                     onDeleteCustomSkip={handleDeleteCustomSkip}
                     onVideoEnded={handleVideoEnded}
+                    onNextVideo={handleNextVideo}
+                    onPrevVideo={handlePrevVideo}
+                    hasNext={upNextVideos.length > 0}
+                    hasPrev={playStack.length > 0}
                   />
                 </div>
 
@@ -1095,6 +1438,39 @@ export default function App() {
             />
           )}
 
+          {isMobileOS && view === 'audio' && (
+            <AudioPlayerView
+              podcasts={podcasts}
+              podcastQuery={podcastQuery}
+              isLoadingPodcasts={isLoadingPodcasts}
+              podcastError={podcastError}
+              selectedShow={selectedPodcast}
+              episodes={podcastEpisodes}
+              isLoadingEpisodes={isLoadingEpisodes}
+              episodesError={episodesError}
+              localTracks={localTracks}
+              activeTrack={activeAudioTrack}
+              isPlaying={isAudioPlaying}
+              currentTime={audioCurrentTime}
+              duration={audioDuration}
+              playbackRate={audioPlaybackRate}
+              hasPrev={activeAudioIndex > 0}
+              hasNext={activeAudioIndex >= 0 && activeAudioIndex < audioQueue.length - 1}
+              onSearchPodcasts={searchPodcasts}
+              onSelectShow={openPodcastShow}
+              onBackToShows={() => setSelectedPodcast(null)}
+              onPlayTrack={handlePlayAudioTrack}
+              onTogglePlay={handleToggleAudioPlay}
+              onSeekBy={handleSeekAudioBy}
+              onSeekTo={handleSeekAudioTo}
+              onPrevTrack={handlePrevAudioTrack}
+              onNextTrack={handleNextAudioTrack}
+              onChangeRate={handleChangeAudioRate}
+              onAddLocalFiles={handleAddLocalFiles}
+              onRemoveLocalTrack={handleRemoveLocalTrack}
+            />
+          )}
+
           {view === 'history' && (
             <HistoryView
               watchHistory={watchHistory}
@@ -1129,19 +1505,87 @@ export default function App() {
         </main>
       </div>
 
+      {/* Hidden persistent native HTML5 <audio> for lock-screen playback (iPhone/Android only) */}
+      {isMobileOS && (
+        <audio
+          ref={audioRef}
+          playsInline
+          preload="metadata"
+          onPlay={() => setIsAudioPlaying(true)}
+          onPause={() => setIsAudioPlaying(false)}
+          onTimeUpdate={(e) => setAudioCurrentTime(e.currentTarget.currentTime)}
+          onLoadedMetadata={(e) => {
+            if (Number.isFinite(e.currentTarget.duration)) {
+              setAudioDuration(e.currentTarget.duration);
+            }
+          }}
+          onDurationChange={(e) => {
+            if (Number.isFinite(e.currentTarget.duration)) {
+              setAudioDuration(e.currentTarget.duration);
+            }
+          }}
+          onEnded={handleNextAudioTrack}
+          className="hidden"
+        />
+      )}
+
+      {/* Persistent Mini Audio Bar above Mobile Tab Bar when playing outside Áudio view */}
+      {isMobileOS && activeAudioTrack && view !== 'audio' && (
+        <div
+          className="fixed right-2 left-2 z-30 flex items-center gap-2.5 rounded-xl border border-white/12 bg-[#14171E]/95 p-2 shadow-2xl backdrop-blur-md lg:hidden"
+          style={{ bottom: 'calc(3.75rem + env(safe-area-inset-bottom, 0px))' }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setView('audio');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          >
+            <img
+              src={activeAudioTrack.artwork || '/pwa-512x512.png'}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="h-9 w-9 shrink-0 rounded-md object-cover bg-[#181B22]"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-medium text-[#F4F5F7]">
+                {activeAudioTrack.title}
+              </p>
+              <p className="truncate text-[10px] text-[#969BA8]">{activeAudioTrack.artist}</p>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleAudioPlay}
+            aria-label={isAudioPlaying ? 'Pausar áudio' : 'Reproduzir áudio'}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F4F5F7] text-[#0C0D10]"
+          >
+            {isAudioPlaying ? (
+              <Pause className="h-4 w-4" fill="currentColor" />
+            ) : (
+              <Play className="ml-0.5 h-4 w-4" fill="currentColor" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={handleCloseAudioBar}
+            aria-label="Fechar player de áudio"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#969BA8] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* Mobile Bottom Tab Bar (Thumb-zone navigation for standalone/mobile app) */}
       <nav
         aria-label="Navegação móvel"
         className="fixed right-0 bottom-0 left-0 z-30 border-t border-white/8 bg-[#0C0D10]/95 pb-safe backdrop-blur-md lg:hidden"
       >
-        <div
-          className={`grid h-14 items-center ${
-            currentVideo ? 'grid-cols-5' : 'grid-cols-4'
-          }`}
-        >
-          {navItems
-            .filter((i) => !i.hidden)
-            .map((item) => {
+        <div className={`grid h-14 items-center ${mobileGridClass}`}>
+          {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const active = view === item.id;
               const shortLabel = item.id === 'settings' ? 'Ajustes' : item.label;

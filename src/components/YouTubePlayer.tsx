@@ -2,18 +2,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FastForward,
   Folder,
+  Headphones,
+  Info,
   Maximize2,
   Minimize2,
+  Moon,
   Pause,
   Play,
   Plus,
+  Repeat1,
   RotateCcw,
   RotateCw,
   Share2,
   ShieldCheck,
+  SkipBack,
   SkipForward,
   Star,
+  Sun,
   Trash2,
+  Video,
+  X,
 } from 'lucide-react';
 import type {
   SkipCategory,
@@ -110,6 +118,10 @@ interface YouTubePlayerProps {
   onAddCustomSkip: (start: number, end: number, category: SkipCategory, label: string) => void;
   onDeleteCustomSkip: (id: string) => void;
   onVideoEnded?: () => void;
+  onNextVideo?: () => void;
+  onPrevVideo?: () => void;
+  hasNext?: boolean;
+  hasPrev?: boolean;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -132,6 +144,10 @@ export function YouTubePlayer({
   onAddCustomSkip,
   onDeleteCustomSkip,
   onVideoEnded,
+  onNextVideo,
+  onPrevVideo,
+  hasNext = false,
+  hasPrev = false,
 }: YouTubePlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
@@ -153,6 +169,27 @@ export function YouTubePlayer({
   const [skipLabelInput, setSkipLabelInput] = useState('');
   const [skipFormError, setSkipFormError] = useState('');
   const [shareCopied, setShareCopied] = useState(false);
+  const [musicMode, setMusicMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('corto_music_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [repeatOne, setRepeatOne] = useState(false);
+  const [keepAwake, setKeepAwake] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('corto_keep_awake_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [wakeLockSupported, setWakeLockSupported] = useState(false);
+  const [dimScreen, setDimScreen] = useState(false);
+  const [showIosTips, setShowIosTips] = useState(false);
+  const [showMiniVideoInMusicMode, setShowMiniVideoInMusicMode] = useState(false);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const allSegments = useMemo(() => {
@@ -169,8 +206,12 @@ export function YouTubePlayer({
     allSegments,
     activeCategories,
     autoSkipEnabled: preferences.autoSkipEnabled,
+    repeatOne,
+    hasPrev,
     onSegmentSkipped,
     onVideoEnded,
+    onNextVideo,
+    onPrevVideo,
   });
 
   useEffect(() => {
@@ -178,10 +219,47 @@ export function YouTubePlayer({
       allSegments,
       activeCategories,
       autoSkipEnabled: preferences.autoSkipEnabled,
+      repeatOne,
+      hasPrev,
       onSegmentSkipped,
       onVideoEnded,
+      onNextVideo,
+      onPrevVideo,
     };
-  }, [allSegments, activeCategories, preferences.autoSkipEnabled, onSegmentSkipped, onVideoEnded]);
+  }, [
+    allSegments,
+    activeCategories,
+    preferences.autoSkipEnabled,
+    repeatOne,
+    hasPrev,
+    onSegmentSkipped,
+    onVideoEnded,
+    onNextVideo,
+    onPrevVideo,
+  ]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('corto_music_mode_v1', musicMode ? '1' : '0');
+    } catch {
+      // Ignore storage failures
+    }
+  }, [musicMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('corto_keep_awake_v1', keepAwake ? '1' : '0');
+    } catch {
+      // Ignore storage failures
+    }
+  }, [keepAwake]);
+
+  useEffect(() => {
+    setWakeLockSupported(
+      typeof navigator !== 'undefined' &&
+        'wakeLock' in (navigator as unknown as Record<string, unknown>)
+    );
+  }, []);
 
   useEffect(() => {
     setNoteDraft(historyEntry?.note || '');
@@ -251,6 +329,18 @@ export function YouTubePlayer({
             } else if (e.data === state.PAUSED || e.data === state.BUFFERING) {
               setIsPlaying(false);
             } else if (e.data === state.ENDED) {
+              if (latestRef.current.repeatOne) {
+                try {
+                  e.target.seekTo(0, true);
+                  e.target.playVideo();
+                  skippedIdsRef.current.clear();
+                  setCurrentTime(0);
+                  setIsPlaying(true);
+                  return;
+                } catch {
+                  // Fall through if replay fails
+                }
+              }
               setIsPlaying(false);
               latestRef.current.onVideoEnded?.();
             }
@@ -368,6 +458,10 @@ export function YouTubePlayer({
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape' && dimScreen) {
+        setDimScreen(false);
+        return;
+      }
       if (e.key === 'k' || e.key === 'K' || e.key === ' ') {
         e.preventDefault();
         handleTogglePlay();
@@ -382,19 +476,22 @@ export function YouTubePlayer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleSeekBy, handleSeekTo, currentOrNextSegment]);
+  }, [handleTogglePlay, handleSeekBy, handleSeekTo, currentOrNextSegment, dimScreen]);
 
-  // Media Session API for mobile lock-screen / notification controls
+  // Media Session API for mobile lock-screen / Dynamic Island / headphone controls
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
+    const hqThumb = `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`;
+    const mqThumb = `https://i.ytimg.com/vi/${video.videoId}/mqdefault.jpg`;
     try {
       ms.metadata = new MediaMetadata({
         title: video.title,
         artist: video.channelName,
-        album: 'Corto',
+        album: musicMode ? 'Corto · Música' : 'Corto',
         artwork: [
-          { src: video.thumbnail, sizes: '480x360', type: 'image/jpeg' },
+          { src: mqThumb, sizes: '320x180', type: 'image/jpeg' },
+          { src: video.thumbnail || hqThumb, sizes: '480x360', type: 'image/jpeg' },
           { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
         ],
       });
@@ -417,7 +514,19 @@ export function YouTubePlayer({
     safeSet('seekto', (details) => {
       if (typeof details.seekTime === 'number') handleSeekTo(details.seekTime);
     });
-    safeSet('nexttrack', () => latestRef.current.onVideoEnded?.());
+    safeSet('previoustrack', () => {
+      const p = playerRef.current;
+      const t = p ? p.getCurrentTime() : 0;
+      if (t > 3 || !latestRef.current.hasPrev) {
+        handleSeekTo(0);
+      } else {
+        latestRef.current.onPrevVideo?.();
+      }
+    });
+    safeSet('nexttrack', () => {
+      if (latestRef.current.onNextVideo) latestRef.current.onNextVideo();
+      else latestRef.current.onVideoEnded?.();
+    });
 
     return () => {
       safeSet('play', null);
@@ -425,9 +534,18 @@ export function YouTubePlayer({
       safeSet('seekbackward', null);
       safeSet('seekforward', null);
       safeSet('seekto', null);
+      safeSet('previoustrack', null);
       safeSet('nexttrack', null);
     };
-  }, [video.videoId, video.title, video.channelName, video.thumbnail, handleSeekBy, handleSeekTo]);
+  }, [
+    video.videoId,
+    video.title,
+    video.channelName,
+    video.thumbnail,
+    musicMode,
+    handleSeekBy,
+    handleSeekTo,
+  ]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -445,16 +563,22 @@ export function YouTubePlayer({
     }
   }, [isPlaying, currentTime, duration, preferences.playbackRate]);
 
-  // Screen Wake Lock while actively watching so mobile screen stays awake
+  // Screen Wake Lock so iPhone / Android keeps playing without auto-locking
   useEffect(() => {
     let disposed = false;
     const nav = navigator as unknown as {
-      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      wakeLock?: {
+        request: (type: 'screen') => Promise<{
+          release: () => Promise<void>;
+          addEventListener?: (event: 'release', handler: () => void) => void;
+        }>;
+      };
     };
 
     const releaseLock = async () => {
       const lock = wakeLockRef.current;
       wakeLockRef.current = null;
+      if (!disposed) setWakeLockActive(false);
       if (lock) {
         try {
           await lock.release();
@@ -464,8 +588,10 @@ export function YouTubePlayer({
       }
     };
 
+    const shouldHold = keepAwake && (isPlaying || dimScreen);
+
     const requestLock = async () => {
-      if (!isPlaying || document.visibilityState !== 'visible' || !nav.wakeLock) return;
+      if (!shouldHold || document.visibilityState !== 'visible' || !nav.wakeLock) return;
       if (wakeLockRef.current) return;
       try {
         const lock = await nav.wakeLock.request('screen');
@@ -473,20 +599,27 @@ export function YouTubePlayer({
           await lock.release();
         } else {
           wakeLockRef.current = lock;
+          setWakeLockActive(true);
+          lock.addEventListener?.('release', () => {
+            if (wakeLockRef.current === lock) {
+              wakeLockRef.current = null;
+              if (!disposed) setWakeLockActive(false);
+            }
+          });
         }
       } catch {
-        // Battery saver / unsupported browser
+        if (!disposed) setWakeLockActive(false);
       }
     };
 
-    if (isPlaying) {
+    if (shouldHold) {
       requestLock();
     } else {
       releaseLock();
     }
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && isPlaying) {
+      if (document.visibilityState === 'visible' && shouldHold) {
         requestLock();
       }
     };
@@ -497,7 +630,7 @@ export function YouTubePlayer({
       document.removeEventListener('visibilitychange', onVisibility);
       releaseLock();
     };
-  }, [isPlaying]);
+  }, [isPlaying, keepAwake, dimScreen]);
 
   const handleShare = async () => {
     const shareUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
@@ -556,13 +689,290 @@ export function YouTubePlayer({
 
   return (
     <div className="w-full">
-      {/* Main Video Frame */}
-      <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black ring-1 ring-white/10">
-        <div ref={containerRef} className="h-full w-full" />
+      {/* OLED Battery-Saving Dimmer Overlay (keeps iPhone awake without screen glare) */}
+      {dimScreen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tela escurecida para economia de bateria"
+          className="fixed inset-0 z-[70] flex flex-col items-center justify-between bg-[#020203]/98 px-6 py-12 pt-safe pb-safe text-center"
+        >
+          <button
+            type="button"
+            onClick={() => setDimScreen(false)}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-4 text-xs font-medium text-[#969BA8] transition-colors hover:text-white"
+          >
+            <Sun className="h-3.5 w-3.5" />
+            Acender tela
+          </button>
+
+          <div className="max-w-xs space-y-4">
+            <img
+              src={video.thumbnail}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="mx-auto h-28 w-28 rounded-xl object-cover opacity-35"
+            />
+            <div>
+              <p className="line-clamp-2 font-display text-base font-medium text-white/60">
+                {video.title}
+              </p>
+              <p className="mt-1 text-xs text-white/35">{video.channelName}</p>
+            </div>
+            <p className="font-mono text-xs text-white/40 tabular-nums">
+              {formatTime(currentTime)} / {duration > 0 ? formatTime(duration) : video.duration || '--:--'}
+            </p>
+            <div className="flex items-center justify-center gap-4 pt-2">
+              <button
+                type="button"
+                onClick={() => (hasPrev ? onPrevVideo?.() : handleSeekTo(0))}
+                aria-label="Faixa anterior"
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.05] text-white/60 hover:bg-white/10 hover:text-white"
+              >
+                <SkipBack className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleTogglePlay}
+                aria-label={isPlaying ? 'Pausar' : 'Reproduzir'}
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+              >
+                {isPlaying ? <Pause className="h-6 w-6" /> : <Play className="ml-0.5 h-6 w-6" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNextVideo?.()}
+                disabled={!hasNext}
+                aria-label="Próxima faixa"
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.05] text-white/60 hover:bg-white/10 hover:text-white disabled:opacity-25"
+              >
+                <SkipForward className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-white/30">
+            {wakeLockActive
+              ? 'Tela ativa sem bloquear · economia OLED ligada'
+              : 'Mantenha o app em primeiro plano para evitar pausas no iPhone'}
+          </p>
+        </div>
+      )}
+
+      {/* Main Player Surface (YouTube iframe stays mounted at all times so iOS keeps playing) */}
+      <div
+        className={`relative w-full overflow-hidden rounded-xl ring-1 ring-white/10 ${
+          musicMode ? 'bg-[#07080B]' : 'bg-black'
+        }`}
+      >
+        {/* Ambient artwork wash in Music Mode */}
+        {musicMode && (
+          <img
+            src={video.thumbnail}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-20 blur-3xl"
+          />
+        )}
+
+        {/* Actual YouTube IFrame container — kept mounted & unclipped when video visible or compact */}
+        <div
+          className={
+            musicMode
+              ? showMiniVideoInMusicMode
+                ? 'relative z-10 mx-auto aspect-video w-full max-w-md border-b border-white/10 bg-black'
+                : 'pointer-events-none absolute right-2 bottom-2 h-px w-px overflow-hidden opacity-0'
+              : 'relative aspect-video w-full'
+          }
+        >
+          <div ref={containerRef} className="h-full w-full" />
+        </div>
+
+        {/* Immersive Music Mode UI */}
+        {musicMode && (
+          <div className="relative z-10 flex flex-col items-center px-5 py-7 sm:px-8 sm:py-9">
+            <div className="flex w-full items-center justify-between gap-2 pb-5">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tracking-wide text-[#D1D5DB] uppercase">
+                <Headphones className="h-3.5 w-3.5 text-[#E5484D]" />
+                Modo música
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowMiniVideoInMusicMode((v) => !v)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-white/[0.06] px-2.5 text-[11px] font-medium text-[#D1D5DB] transition-colors hover:bg-white/12 hover:text-white"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                  {showMiniVideoInMusicMode ? 'Ocultar vídeo' : 'Vídeo / PiP'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMusicMode(false)}
+                  aria-label="Voltar ao modo vídeo"
+                  className="inline-flex h-8 items-center gap-1 rounded-md bg-white/[0.06] px-2.5 text-[11px] font-medium text-[#D1D5DB] transition-colors hover:bg-white/12 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Fechar
+                </button>
+              </div>
+            </div>
+
+            {!showMiniVideoInMusicMode && (
+              <div className="relative h-44 w-44 overflow-hidden rounded-2xl bg-[#13151A] shadow-2xl ring-1 ring-white/15 sm:h-56 sm:w-56">
+                <img
+                  src={video.thumbnail}
+                  alt={video.title}
+                  referrerPolicy="no-referrer"
+                  className={`h-full w-full object-cover transition-transform duration-700 ${
+                    isPlaying ? 'scale-[1.03]' : 'scale-100 opacity-85'
+                  }`}
+                />
+              </div>
+            )}
+
+            <div className="mt-5 w-full max-w-md text-center">
+              <h2 className="line-clamp-2 font-display text-lg font-semibold leading-snug text-[#F4F5F7] sm:text-xl">
+                {video.title}
+              </h2>
+              <p className="mt-1 truncate text-sm text-[#969BA8]">{video.channelName}</p>
+            </div>
+
+            {/* Oversized thumb-friendly Music Controls */}
+            <div className="mt-6 flex items-center justify-center gap-3 sm:gap-4">
+              <button
+                type="button"
+                onClick={() => (currentTime > 3 || !hasPrev ? handleSeekTo(0) : onPrevVideo?.())}
+                aria-label="Faixa anterior ou início"
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.07] text-[#F4F5F7] transition-colors hover:bg-white/14"
+              >
+                <SkipBack className="h-5 w-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSeekBy(-10)}
+                aria-label="Voltar 10 segundos"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleTogglePlay}
+                aria-label={isPlaying ? 'Pausar música' : 'Reproduzir música'}
+                className="flex h-16 w-16 items-center justify-center rounded-full bg-[#F4F5F7] text-[#0C0D10] shadow-lg transition-transform active:scale-95 hover:bg-white"
+              >
+                {isPlaying ? (
+                  <Pause className="h-7 w-7" fill="currentColor" />
+                ) : (
+                  <Play className="ml-0.5 h-7 w-7" fill="currentColor" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSeekBy(10)}
+                aria-label="Avançar 10 segundos"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.05] text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white"
+              >
+                <RotateCw className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNextVideo?.()}
+                disabled={!hasNext}
+                aria-label="Próxima faixa"
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.07] text-[#F4F5F7] transition-colors hover:bg-white/14 disabled:opacity-30"
+              >
+                <SkipForward className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Secondary Music Immersion Actions (Repeat, Wake Lock, OLED Dim, iOS Guide) */}
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRepeatOne((v) => !v)}
+                className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  repeatOne
+                    ? 'bg-[#E5484D]/20 text-[#FF8085]'
+                    : 'bg-white/[0.06] text-[#969BA8] hover:bg-white/12 hover:text-white'
+                }`}
+              >
+                <Repeat1 className="h-3.5 w-3.5" />
+                {repeatOne ? 'Repetindo faixa' : 'Repetir faixa'}
+              </button>
+
+              {wakeLockSupported && (
+                <button
+                  type="button"
+                  onClick={() => setKeepAwake((v) => !v)}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    keepAwake
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-white/[0.06] text-[#969BA8] hover:bg-white/12 hover:text-white'
+                  }`}
+                >
+                  <Sun className="h-3.5 w-3.5" />
+                  {keepAwake
+                    ? wakeLockActive
+                      ? 'Tela ativa'
+                      : 'Manter tela ativa'
+                    : 'Permitir bloqueio'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setDimScreen(true)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-white/[0.06] px-3 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-white/12 hover:text-white whitespace-nowrap shrink-0"
+              >
+                <Moon className="h-3.5 w-3.5" />
+                Escurecer OLED
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowIosTips((v) => !v)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-white/[0.06] px-3 text-xs font-medium text-[#969BA8] transition-colors hover:bg-white/12 hover:text-white whitespace-nowrap shrink-0"
+              >
+                <Info className="h-3.5 w-3.5" />
+                Dicas iPhone
+              </button>
+            </div>
+
+            {showIosTips && (
+              <div className="mt-4 w-full max-w-md rounded-lg border border-white/10 bg-[#0C0D10]/90 p-3.5 text-left text-xs leading-relaxed text-[#969BA8]">
+                <p className="font-medium text-[#F4F5F7]">
+                  Como ouvir sem pausar no iPhone
+                </p>
+                <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                  <li>
+                    <span className="text-[#D1D5DB]">Sem interrupções (recomendado):</span> deixe{' '}
+                    <span className="text-[#D1D5DB]">Tela ativa</span> ligado e toque em{' '}
+                    <span className="text-[#D1D5DB]">Escurecer OLED</span> para economizar bateria enquanto toca sem travar.
+                  </li>
+                  <li>
+                    <span className="text-[#D1D5DB]">Com tela bloqueada (limite do iOS):</span> o Safari pausa iframes do YouTube ao bloquear a tela. Toque em{' '}
+                    <span className="text-[#D1D5DB]">Vídeo / PiP</span>, ative tela cheia/PiP se disponível ou retome pelo{' '}
+                    <span className="text-[#D1D5DB]">Play</span> na Central de Controle.
+                  </li>
+                  <li>
+                    Os controles de fone Bluetooth e da tela de bloqueio usam a fila{' '}
+                    <span className="text-[#D1D5DB]">Anterior / Próxima</span> e a barra de progresso real.
+                  </li>
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Transient Skip Confirmation Toast */}
         {skipNotice && (
-          <div className="pointer-events-none absolute top-4 right-4 flex items-center gap-2 rounded-lg bg-[#0C0D10]/90 px-3.5 py-2 text-xs font-medium text-white backdrop-blur-sm ring-1 ring-emerald-500/40">
+          <div className="pointer-events-none absolute top-4 right-4 z-20 flex items-center gap-2 rounded-lg bg-[#0C0D10]/90 px-3.5 py-2 text-xs font-medium text-white backdrop-blur-sm ring-1 ring-emerald-500/40">
             <FastForward className="h-3.5 w-3.5 text-emerald-400" />
             <span>
               {skipNotice.label} pulado
@@ -680,6 +1090,20 @@ export function YouTubePlayer({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setMusicMode((v) => !v)}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors sm:min-h-[36px] whitespace-nowrap shrink-0 ${
+              musicMode
+                ? 'bg-[#E5484D] text-white hover:bg-[#EF5A5F]'
+                : 'bg-[#181B22] text-[#F4F5F7] hover:bg-[#1E222B]'
+            }`}
+            title="Modo música imersivo para ouvir no celular"
+          >
+            <Headphones className="h-3.5 w-3.5" />
+            {musicMode ? 'Modo música ativo' : 'Modo música'}
+          </button>
+
           <button
             type="button"
             onClick={onToggleAutoSkip}

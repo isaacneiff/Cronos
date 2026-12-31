@@ -1,4 +1,6 @@
 import express from 'express';
+import dns from 'dns/promises';
+import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -602,6 +604,324 @@ async function startServer() {
       res.status(502).json({
         error: 'Não foi possível buscar filmes gratuitos no YouTube agora. Tente novamente.',
         videos: [],
+      });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Open Podcasts Search & RSS Episode Lookup (Apple iTunes public API)
+  // Enables genuine background / lock-screen HTML5 <audio> playback on iOS & Android
+  // -------------------------------------------------------------------------
+  interface PodcastShowDto {
+    id: string;
+    title: string;
+    author: string;
+    artwork: string;
+    genre: string;
+    episodeCount: number;
+  }
+
+  interface PodcastEpisodeDto {
+    id: string;
+    title: string;
+    description: string;
+    audioUrl: string;
+    duration: string;
+    durationSeconds: number;
+    publishedAt: string;
+    artwork: string;
+    showTitle: string;
+    author: string;
+  }
+
+  interface CachedPodcastMeta {
+    feedUrl: string;
+    title: string;
+    author: string;
+    artwork: string;
+    expires: number;
+  }
+
+  const podcastSearchCache = new Map<string, { expires: number; data: PodcastShowDto[] }>();
+  const podcastFeedMetaCache = new Map<string, CachedPodcastMeta>();
+  const podcastEpisodesCache = new Map<string, { expires: number; data: PodcastEpisodeDto[] }>();
+
+  function isPrivateOrReservedIp(ip: string): boolean {
+    if (net.isIPv4(ip)) {
+      const parts = ip.split('.').map(Number);
+      if (parts[0] === 10) return true;
+      if (parts[0] === 127) return true;
+      if (parts[0] === 0) return true;
+      if (parts[0] === 169 && parts[1] === 254) return true;
+      if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+      if (parts[0] === 192 && parts[1] === 168) return true;
+      if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+      if (parts[0] >= 224) return true;
+      return false;
+    }
+    if (net.isIPv6(ip)) {
+      const lower = ip.toLowerCase();
+      if (lower === '::1' || lower === '::') return true;
+      if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) return true;
+      if (lower.startsWith('::ffff:')) {
+        return isPrivateOrReservedIp(lower.slice(7));
+      }
+      return false;
+    }
+    return true;
+  }
+
+  async function isSafePublicHttpsUrl(rawUrl: string): Promise<boolean> {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+        return false;
+      }
+      if (net.isIP(host)) return !isPrivateOrReservedIp(host);
+      const records = await dns.lookup(host, { all: true });
+      if (!records || records.length === 0) return false;
+      return records.every((r) => !isPrivateOrReservedIp(r.address));
+    } catch {
+      return false;
+    }
+  }
+
+  function decodeXmlEntities(text: string): string {
+    return text
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractXmlTag(block: string, tagName: string): string {
+    const regex = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i');
+    const match = block.match(regex);
+    return match ? decodeXmlEntities(match[1]) : '';
+  }
+
+  function parseRssDuration(raw: string): { label: string; seconds: number } {
+    const clean = raw.trim();
+    if (!clean) return { label: '', seconds: 0 };
+    if (/^\d+$/.test(clean)) {
+      const seconds = Math.max(0, Number.parseInt(clean, 10));
+      return { label: formatSeconds(seconds), seconds };
+    }
+    const seconds = parseDurationToSeconds(clean);
+    return { label: seconds > 0 ? formatSeconds(seconds) : '', seconds };
+  }
+
+  function formatShortPubDate(raw: string): string {
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: 'numeric' });
+  }
+
+  function parsePodcastRss(xml: string, meta: CachedPodcastMeta): PodcastEpisodeDto[] {
+    const episodes: PodcastEpisodeDto[] = [];
+    const itemRegex = /<item\b[\s\S]*?<\/item>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = itemRegex.exec(xml)) !== null && episodes.length < 30) {
+      const block = match[0];
+      const enclosureMatch = block.match(/<enclosure\b([^>]*)\/?>/i);
+      if (!enclosureMatch) continue;
+      const attrs = enclosureMatch[1];
+      const urlMatch = attrs.match(/\burl\s*=\s*["']([^"']+)["']/i);
+      const audioUrl = (urlMatch?.[1] || '').replace(/&amp;/g, '&').trim();
+      if (!audioUrl.startsWith('https://')) continue;
+
+      const title = extractXmlTag(block, 'title') || 'Episódio';
+      const desc = (
+        extractXmlTag(block, 'itunes:summary') ||
+        extractXmlTag(block, 'description')
+      ).slice(0, 220);
+      const durInfo = parseRssDuration(extractXmlTag(block, 'itunes:duration'));
+      const pubDate = formatShortPubDate(extractXmlTag(block, 'pubDate'));
+      const guid = extractXmlTag(block, 'guid') || `${episodes.length}-${audioUrl.slice(-24)}`;
+      const epThumbMatch = block.match(/<itunes:image\b[^>]*\bhref\s*=\s*["'](https:\/\/[^"']+)["']/i);
+
+      episodes.push({
+        id: `${guid}`.slice(0, 120),
+        title: title.slice(0, 180),
+        description: desc,
+        audioUrl,
+        duration: durInfo.label,
+        durationSeconds: durInfo.seconds,
+        publishedAt: pubDate,
+        artwork: epThumbMatch?.[1] || meta.artwork,
+        showTitle: meta.title,
+        author: meta.author,
+      });
+    }
+    return episodes;
+  }
+
+  async function fetchTextWithCap(url: string, maxBytes: number): Promise<string> {
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': 'CortoPodcastClient/1.0',
+        Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    });
+
+    // Follow at most 1 verified HTTPS redirect
+    if (response.status >= 300 && response.status < 400) {
+      const loc = response.headers.get('location');
+      if (!loc) throw new Error('Redirect sem destino');
+      const nextUrl = new URL(loc, url).toString();
+      if (!(await isSafePublicHttpsUrl(nextUrl))) {
+        throw new Error('Destino de redirect bloqueado');
+      }
+      const second = await fetch(nextUrl, {
+        headers: {
+          'User-Agent': 'CortoPodcastClient/1.0',
+          Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+        },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!second.ok) throw new Error(`HTTP ${second.status}`);
+      return (await second.text()).slice(0, maxBytes);
+    }
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return (await response.text()).slice(0, maxBytes);
+  }
+
+  app.get('/api/podcasts/search', async (req, res) => {
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+    const effectiveQuery = rawQuery || 'podcast brasil';
+    const cacheKey = effectiveQuery.toLowerCase();
+
+    const cached = podcastSearchCache.get(cacheKey);
+    if (cached && cached.expires > Date.now()) {
+      res.json({ query: rawQuery, podcasts: cached.data });
+      return;
+    }
+
+    try {
+      const apiUrl = `https://itunes.apple.com/search?media=podcast&entity=podcast&country=BR&limit=16&term=${encodeURIComponent(effectiveQuery)}`;
+      const response = await fetch(apiUrl, { signal: AbortSignal.timeout(8000) });
+      if (!response.ok) throw new Error(`iTunes HTTP ${response.status}`);
+      const json = (await response.json()) as {
+        results?: Array<{
+          collectionId?: number;
+          collectionName?: string;
+          artistName?: string;
+          artworkUrl600?: string;
+          artworkUrl100?: string;
+          primaryGenreName?: string;
+          trackCount?: number;
+          feedUrl?: string;
+        }>;
+      };
+
+      const podcasts: PodcastShowDto[] = [];
+      for (const item of json.results || []) {
+        const id = item.collectionId ? String(item.collectionId) : '';
+        const feedUrl = typeof item.feedUrl === 'string' ? item.feedUrl.trim() : '';
+        const title = (item.collectionName || '').trim().slice(0, 160);
+        if (!id || !/^\d+$/.test(id) || !feedUrl.startsWith('https://') || !title) continue;
+        const artwork = (item.artworkUrl600 || item.artworkUrl100 || '').startsWith('https://')
+          ? (item.artworkUrl600 || item.artworkUrl100 || '').slice(0, 300)
+          : '/pwa-512x512.png';
+        const author = (item.artistName || 'Podcast').trim().slice(0, 120);
+        podcasts.push({
+          id,
+          title,
+          author,
+          artwork,
+          genre: (item.primaryGenreName || 'Podcast').slice(0, 60),
+          episodeCount: Number(item.trackCount) || 0,
+        });
+        podcastFeedMetaCache.set(id, {
+          feedUrl,
+          title,
+          author,
+          artwork,
+          expires: Date.now() + 30 * 60 * 1000,
+        });
+      }
+
+      podcastSearchCache.set(cacheKey, { expires: Date.now() + 10 * 60 * 1000, data: podcasts });
+      res.json({ query: rawQuery, podcasts });
+    } catch {
+      res.status(502).json({
+        error: 'Não foi possível buscar podcasts abertos agora. Tente novamente.',
+        podcasts: [],
+      });
+    }
+  });
+
+  app.get('/api/podcasts/episodes', async (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    if (!/^\d{3,16}$/.test(id)) {
+      res.status(400).json({ error: 'ID de podcast inválido.', episodes: [] });
+      return;
+    }
+
+    const cachedEps = podcastEpisodesCache.get(id);
+    if (cachedEps && cachedEps.expires > Date.now()) {
+      res.json({ id, episodes: cachedEps.data });
+      return;
+    }
+
+    try {
+      let meta = podcastFeedMetaCache.get(id);
+      if (!meta || meta.expires <= Date.now()) {
+        const lookupUrl = `https://itunes.apple.com/lookup?id=${encodeURIComponent(id)}&entity=podcast`;
+        const lookupRes = await fetch(lookupUrl, { signal: AbortSignal.timeout(8000) });
+        if (!lookupRes.ok) throw new Error(`Lookup HTTP ${lookupRes.status}`);
+        const lookupJson = (await lookupRes.json()) as {
+          results?: Array<{
+            feedUrl?: string;
+            collectionName?: string;
+            artistName?: string;
+            artworkUrl600?: string;
+            artworkUrl100?: string;
+          }>;
+        };
+        const found = lookupJson.results?.[0];
+        if (!found?.feedUrl || !found.feedUrl.startsWith('https://')) {
+          res.status(404).json({ error: 'Feed RSS não disponível para este podcast.', episodes: [] });
+          return;
+        }
+        meta = {
+          feedUrl: found.feedUrl.trim(),
+          title: (found.collectionName || 'Podcast').slice(0, 160),
+          author: (found.artistName || 'Podcast').slice(0, 120),
+          artwork: (found.artworkUrl600 || found.artworkUrl100 || '/pwa-512x512.png').slice(0, 300),
+          expires: Date.now() + 30 * 60 * 1000,
+        };
+        podcastFeedMetaCache.set(id, meta);
+      }
+
+      if (!(await isSafePublicHttpsUrl(meta.feedUrl))) {
+        res.status(403).json({ error: 'Endereço do feed não permitido.', episodes: [] });
+        return;
+      }
+
+      const xml = await fetchTextWithCap(meta.feedUrl, 3 * 1024 * 1024);
+      const episodes = parsePodcastRss(xml, meta);
+      if (episodes.length > 0) {
+        podcastEpisodesCache.set(id, { expires: Date.now() + 15 * 60 * 1000, data: episodes });
+      }
+      res.json({ id, show: { id, title: meta.title, author: meta.author, artwork: meta.artwork }, episodes });
+    } catch {
+      res.status(502).json({
+        error: 'Não foi possível carregar os episódios deste podcast agora.',
+        episodes: [],
       });
     }
   });

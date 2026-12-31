@@ -224,7 +224,10 @@ service cloud.firestore {
     match /watchHistory/{entryId} {
       allow get: if isSignedIn()
         && isValidId(entryId)
-        && isOwner(existing().ownerId);
+        && (
+          (resource == null && entryId.matches('^' + request.auth.uid + '_.*$'))
+          || (resource != null && isOwner(existing().ownerId))
+        );
 
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
 
@@ -320,7 +323,10 @@ service cloud.firestore {
     match /searchHistory/{entryId} {
       allow get: if isSignedIn()
         && isValidId(entryId)
-        && isOwner(existing().ownerId);
+        && (
+          (resource == null && entryId.matches('^' + request.auth.uid + '_.*$'))
+          || (resource != null && isOwner(existing().ownerId))
+        );
 
       allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
 
