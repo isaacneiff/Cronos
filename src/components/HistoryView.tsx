@@ -4,6 +4,8 @@ import {
   ExternalLink,
   Film,
   Folder,
+  ListMusic,
+  ListPlus,
   Pin,
   Play,
   Search,
@@ -11,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { SearchHistoryItem, WatchHistoryItem } from '../types';
+import type { SearchHistoryItem, VideoItem, WatchHistoryItem } from '../types';
 import { DEFAULT_FOLDERS } from '../types';
 import {
   exportHistoryToCsv,
@@ -35,6 +37,9 @@ interface HistoryViewProps {
   onDeleteSearchEntry: (id: string) => void;
   onClearSearchHistory: () => void;
   onSignIn: () => void;
+  onOpenPlaylists?: () => void;
+  playlistCount?: number;
+  onSaveToPlaylist?: (video: VideoItem) => void;
 }
 
 type HistoryTab = 'all' | 'movies' | 'favorites' | 'searches';
@@ -53,6 +58,9 @@ export function HistoryView({
   onDeleteSearchEntry,
   onClearSearchHistory,
   onSignIn,
+  onOpenPlaylists,
+  playlistCount = 0,
+  onSaveToPlaylist,
 }: HistoryViewProps) {
   const [tab, setTab] = useState<HistoryTab>('all');
   const [folderFilter, setFolderFilter] = useState<string>('Todas');
@@ -139,6 +147,16 @@ export function HistoryView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenPlaylists && (
+            <button
+              type="button"
+              onClick={onOpenPlaylists}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#E5484D]/15 px-3.5 text-xs font-medium text-[#FF8085] transition-colors hover:bg-[#E5484D]/25 whitespace-nowrap shrink-0"
+            >
+              <ListMusic className="h-3.5 w-3.5" />
+              Playlists{playlistCount > 0 ? ` (${playlistCount})` : ''}
+            </button>
+          )}
           {tab !== 'searches' && watchHistory.length > 0 && (
             <button
               type="button"
@@ -445,6 +463,28 @@ export function HistoryView({
                       ))}
                   </select>
                 </div>
+                {onSaveToPlaylist && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSaveToPlaylist({
+                        videoId: item.videoId,
+                        title: item.title,
+                        channelName: item.channelName,
+                        thumbnail: item.thumbnail,
+                        duration: item.duration,
+                        durationSeconds: item.durationSeconds,
+                        views: '',
+                        publishedTime: '',
+                      })
+                    }
+                    aria-label="Salvar na playlist"
+                    title="Salvar na playlist"
+                    className="rounded-md p-2 text-[#666C7A] transition-colors hover:bg-white/8 hover:text-white"
+                  >
+                    <ListPlus className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onUpdateWatchEntry(item.id, { favorite: !item.favorite })}

@@ -5,6 +5,8 @@ import {
   Film,
   Headphones,
   History,
+  Home,
+  ListMusic,
   LogOut,
   Menu,
   Pause,
@@ -14,8 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActivePlaylistQueue,
   AppView,
   AudioTrack,
+  MusicPreferences,
+  Playlist,
+  PlaylistItem,
   PodcastEpisode,
   PodcastShow,
   SearchHistoryItem,
@@ -34,26 +40,36 @@ import {
   testConnection,
 } from './lib/firebase';
 import {
+  addVideoToPlaylistDoc,
   clearAllSearchHistory,
   clearAllWatchHistory,
   createCustomSkip,
+  createPlaylistDoc,
   deleteCustomSkip,
+  deletePlaylistDoc,
   deleteSearchHistoryEntry,
   deleteWatchHistoryEntry,
   fetchCustomSkipsForVideo,
+  fetchPlaylistItems,
+  fetchPlaylists,
   fetchSearchHistory,
   fetchUserPreferences,
   fetchWatchHistory,
   loadLocalCustomSkips,
+  loadLocalPlaylists,
   loadLocalPreferences,
   loadLocalSearchHistory,
   loadLocalWatchHistory,
   persistUserPreferences,
+  removeVideoFromPlaylistDoc,
   saveLocalCustomSkips,
+  saveLocalPlaylists,
   saveLocalPreferences,
   saveLocalSearchHistory,
   saveLocalWatchHistory,
+  swapPlaylistItemPositionsDoc,
   togglePinSearchHistory,
+  updatePlaylistMetadataDoc,
   updateWatchHistoryEntry,
   upsertSearchHistoryEntry,
   upsertWatchHistoryEntry,
@@ -61,27 +77,38 @@ import {
 import {
   extractYouTubeVideoId,
   formatSavedDuration,
+  makeSafePlaylistId,
   makeSafeSearchId,
   makeSafeWatchId,
+  sanitizeThumbnailUrl,
 } from './lib/validation';
 import { VideoCard } from './components/VideoCard';
-import { YouTubePlayer } from './components/YouTubePlayer';
+import { YouTubePlayer, type YouTubePlayerHandle } from './components/YouTubePlayer';
 import { HistoryView } from './components/HistoryView';
 import { SettingsView } from './components/SettingsView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineBanner } from './components/OfflineBanner';
 import { MoviesView } from './components/MoviesView';
 import { AudioPlayerView } from './components/AudioPlayerView';
+import { PlaylistsView } from './components/PlaylistsView';
+import { PlaylistPickerModal } from './components/PlaylistPickerModal';
+import { HomeView } from './components/HomeView';
 import { isPhoneOrTabletOS } from './lib/device';
+import {
+  buildQueryFromPreferenceChip,
+  hasMusicPreferences,
+  loadMusicPreferences,
+  saveMusicPreferences,
+} from './lib/musicPrefs';
 
 const TOPIC_SHORTCUTS = [
+  'MPB',
+  'Sertanejo',
+  'Pop',
+  'Rock',
+  'Lo-fi',
   'Documentários',
   'Tecnologia',
-  'Ciência',
-  'Música Lo-Fi',
-  'Podcasts',
-  'Design',
-  'História',
 ];
 
 export default function App() {
@@ -90,7 +117,7 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [view, setView] = useState<AppView>('explore');
+  const [view, setView] = useState<AppView>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
 
@@ -101,6 +128,8 @@ export default function App() {
   const [searchError, setSearchError] = useState('');
 
   const [currentVideo, setCurrentVideo] = useState<VideoItem | null>(null);
+  const ytPlayerRef = useRef<YouTubePlayerHandle | null>(null);
+  const [lastActiveMedia, setLastActiveMedia] = useState<'youtube' | 'audio'>('youtube');
   const [playStack, setPlayStack] = useState<VideoItem[]>([]);
   const [sponsorSegments, setSponsorSegments] = useState<SkipSegment[]>([]);
   const [customSegments, setCustomSegments] = useState<SkipSegment[]>([]);
@@ -109,6 +138,24 @@ export default function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>([]);
+
+  // Music-first personalized home state
+  const [musicPrefs, setMusicPrefs] = useState<MusicPreferences>(() => loadMusicPreferences());
+  const [homeRecs, setHomeRecs] = useState<VideoItem[]>([]);
+  const [activeTasteChip, setActiveTasteChip] = useState<{
+    type: 'genre' | 'artist';
+    value: string;
+    key: string;
+  } | null>(null);
+  const [isLoadingHomeRecs, setIsLoadingHomeRecs] = useState(false);
+  const [homeRecsError, setHomeRecsError] = useState('');
+  const homeRecsBootedRef = useRef(false);
+
+  // Custom playlists state (Cloud Firestore when signed in, localStorage for guests)
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [playlistItemsById, setPlaylistItemsById] = useState<Record<string, PlaylistItem[]>>({});
+  const [pickerVideo, setPickerVideo] = useState<VideoItem | null>(null);
+  const [activePlaylistQueue, setActivePlaylistQueue] = useState<ActivePlaylistQueue | null>(null);
 
   // Free full-length YouTube movies catalog state
   const [movies, setMovies] = useState<VideoItem[]>([]);
@@ -193,15 +240,18 @@ export default function App() {
     async function hydrate() {
       if (user) {
         try {
-          const [prefs, watches, searches] = await Promise.all([
+          const [prefs, watches, searches, cloudPlaylists] = await Promise.all([
             fetchUserPreferences(user.uid),
             fetchWatchHistory(user.uid),
             fetchSearchHistory(user.uid),
+            fetchPlaylists(user.uid),
           ]);
           if (cancelled) return;
           setPreferences(prefs);
           setWatchHistory(watches);
           setSearchHistory(searches);
+          setPlaylists(cloudPlaylists);
+          setPlaylistItemsById({});
         } catch (err) {
           if (cancelled) return;
           if (isQuotaError(err)) {
@@ -212,11 +262,25 @@ export default function App() {
           setPreferences(loadLocalPreferences());
           setWatchHistory(loadLocalWatchHistory());
           setSearchHistory(loadLocalSearchHistory());
+          const localPl = loadLocalPlaylists();
+          setPlaylists(localPl);
+          const map: Record<string, PlaylistItem[]> = {};
+          localPl.forEach((p) => {
+            map[p.id] = p.items || [];
+          });
+          setPlaylistItemsById(map);
         }
       } else {
         setPreferences(loadLocalPreferences());
         setWatchHistory(loadLocalWatchHistory());
         setSearchHistory(loadLocalSearchHistory());
+        const localPl = loadLocalPlaylists();
+        setPlaylists(localPl);
+        const map: Record<string, PlaylistItem[]> = {};
+        localPl.forEach((p) => {
+          map[p.id] = p.items || [];
+        });
+        setPlaylistItemsById(map);
       }
     }
 
@@ -281,8 +345,27 @@ export default function App() {
     [user, showToast]
   );
 
+  const handlePauseLocalAudio = useCallback(() => {
+    if (audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+    }
+    setLastActiveMedia('youtube');
+  }, []);
+
+  const handleCloseYouTube = useCallback(() => {
+    ytPlayerRef.current?.pause();
+    setCurrentVideo(null);
+    setActivePlaylistQueue(null);
+    setSponsorSegments([]);
+    setCustomSegments([]);
+    if (view === 'watch') {
+      setView('home');
+    }
+  }, [view]);
+
   const openVideo = useCallback(
-    async (video: VideoItem, defaultFolder = 'Assistidos', pushCurrentToStack = true) => {
+    async (video: VideoItem, defaultFolder = 'Música', pushCurrentToStack = true) => {
+      handlePauseLocalAudio();
       if (pushCurrentToStack && currentVideo && currentVideo.videoId !== video.videoId) {
         setPlayStack((prev) => [
           currentVideo,
@@ -362,7 +445,7 @@ export default function App() {
         });
       }
     },
-    [user, watchHistory, currentVideo, showToast]
+    [user, watchHistory, currentVideo, showToast, handlePauseLocalAudio]
   );
 
   const performSearch = useCallback(
@@ -389,10 +472,12 @@ export default function App() {
             publishedTime: '',
           };
           setIsSearching(false);
+          setActivePlaylistQueue(null);
           await openVideo(video);
           return;
         } catch {
           setIsSearching(false);
+          setActivePlaylistQueue(null);
           await openVideo({
             videoId: directId,
             title: `Vídeo ${directId}`,
@@ -467,12 +552,80 @@ export default function App() {
       return;
     }
 
-    if (targetView === 'history' || targetView === 'settings' || targetView === 'explore') {
+    if (targetView === 'history' || targetView === 'settings' || targetView === 'explore' || targetView === 'home' || targetView === 'playlists' || targetView === 'movies') {
       setView(targetView);
     }
-
-    performSearch('Documentários em português', false);
+    // No unsolicited automatic search on boot: Home screen opens directly to user music preferences
   }, [performSearch]);
+
+  const fetchHomeRecommendations = useCallback(
+    async (chip: { type: 'genre' | 'artist'; value: string; key: string }) => {
+      setActiveTasteChip(chip);
+      setIsLoadingHomeRecs(true);
+      setHomeRecsError('');
+      try {
+        const q = buildQueryFromPreferenceChip(chip);
+        const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
+        const data = (await res.json()) as { videos?: VideoItem[]; error?: string };
+        if (!res.ok || !Array.isArray(data.videos)) {
+          throw new Error(data.error || 'Erro ao buscar músicas para sua preferência.');
+        }
+        setHomeRecs(data.videos.slice(0, 12));
+      } catch (err) {
+        setHomeRecsError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível carregar músicas agora.'
+        );
+        setHomeRecs([]);
+      } finally {
+        setIsLoadingHomeRecs(false);
+      }
+    },
+    []
+  );
+
+  // Only load personalized tracks automatically if the user has ALREADY saved preferences
+  useEffect(() => {
+    if (homeRecsBootedRef.current) return;
+    if (!hasMusicPreferences(musicPrefs)) return;
+    homeRecsBootedRef.current = true;
+    const firstChip =
+      musicPrefs.genres.length > 0
+        ? { type: 'genre' as const, value: musicPrefs.genres[0], key: `genre:${musicPrefs.genres[0]}` }
+        : {
+            type: 'artist' as const,
+            value: musicPrefs.artists[0],
+            key: `artist:${musicPrefs.artists[0].toLowerCase()}`,
+          };
+    fetchHomeRecommendations(firstChip);
+  }, [musicPrefs, fetchHomeRecommendations]);
+
+  const handleSaveMusicPrefs = useCallback(
+    (next: MusicPreferences) => {
+      const saved = saveMusicPreferences(next);
+      setMusicPrefs(saved);
+      homeRecsBootedRef.current = true;
+      const firstChip =
+        saved.genres.length > 0
+          ? { type: 'genre' as const, value: saved.genres[0], key: `genre:${saved.genres[0]}` }
+          : saved.artists.length > 0
+            ? {
+                type: 'artist' as const,
+                value: saved.artists[0],
+                key: `artist:${saved.artists[0].toLowerCase()}`,
+              }
+            : null;
+      if (firstChip) {
+        fetchHomeRecommendations(firstChip);
+      } else {
+        setHomeRecs([]);
+        setActiveTasteChip(null);
+      }
+      showToast('Preferências musicais salvas.');
+    },
+    [fetchHomeRecommendations, showToast]
+  );
 
   const searchMovies = useCallback(async (queryText: string) => {
     const clean = queryText.trim();
@@ -566,6 +719,9 @@ export default function App() {
 
   const handlePlayAudioTrack = useCallback(
     (track: AudioTrack, queue: AudioTrack[]) => {
+      // Prevent simultaneous playback with YouTube background player
+      ytPlayerRef.current?.pause();
+      setLastActiveMedia('audio');
       audioQueueRef.current = queue;
       activeAudioTrackRef.current = track;
       setAudioQueue(queue);
@@ -607,6 +763,8 @@ export default function App() {
     const el = audioRef.current;
     if (!el || !activeAudioTrack) return;
     if (el.paused) {
+      ytPlayerRef.current?.pause();
+      setLastActiveMedia('audio');
       el.play().catch(() => setIsAudioPlaying(false));
     } else {
       el.pause();
@@ -730,11 +888,14 @@ export default function App() {
     setIsAudioPlaying(false);
     setAudioCurrentTime(0);
     setAudioDuration(0);
-  }, []);
+    if (currentVideo) {
+      setLastActiveMedia('youtube');
+    }
+  }, [currentVideo]);
 
   // Native Media Session binding for iPhone / Android lock screen when playing <audio>
   useEffect(() => {
-    if (!isMobileOS || !activeAudioTrack) return;
+    if (!isMobileOS || !activeAudioTrack || lastActiveMedia !== 'audio') return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
     const resolveArtwork = (src?: string) => {
@@ -786,6 +947,7 @@ export default function App() {
   }, [
     isMobileOS,
     activeAudioTrack,
+    lastActiveMedia,
     handleSeekAudioBy,
     handleSeekAudioTo,
     handlePrevAudioTrack,
@@ -793,7 +955,7 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!isMobileOS || !activeAudioTrack) return;
+    if (!isMobileOS || !activeAudioTrack || lastActiveMedia !== 'audio') return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     navigator.mediaSession.playbackState = isAudioPlaying ? 'playing' : 'paused';
     if (
@@ -812,7 +974,7 @@ export default function App() {
         // Ignore invalid position state
       }
     }
-  }, [isMobileOS, activeAudioTrack, isAudioPlaying, audioCurrentTime, audioDuration, audioPlaybackRate]);
+  }, [isMobileOS, activeAudioTrack, lastActiveMedia, isAudioPlaying, audioCurrentTime, audioDuration, audioPlaybackRate]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1090,8 +1252,348 @@ export default function App() {
     }
   };
 
-  // Up next queue (results excluding active video, falling back to watch history)
+  // Persist guest playlists helper
+  const syncLocalPlaylists = useCallback(
+    (nextPlaylists: Playlist[], nextItemsMap: Record<string, PlaylistItem[]>) => {
+      saveLocalPlaylists(
+        nextPlaylists.map((p) => ({
+          ...p,
+          items: nextItemsMap[p.id] || [],
+        }))
+      );
+    },
+    []
+  );
+
+  const ensurePlaylistItemsLoaded = useCallback(
+    async (playlistId: string): Promise<PlaylistItem[]> => {
+      if (playlistItemsById[playlistId]) return playlistItemsById[playlistId];
+      if (!user) {
+        const localItems = playlists.find((p) => p.id === playlistId)?.items || [];
+        setPlaylistItemsById((prev) => ({ ...prev, [playlistId]: prev[playlistId] || localItems }));
+        return localItems;
+      }
+      try {
+        const items = await fetchPlaylistItems(user.uid, playlistId);
+        setPlaylistItemsById((prev) => ({ ...prev, [playlistId]: items }));
+        return items;
+      } catch (err) {
+        if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
+        setPlaylistItemsById((prev) => ({ ...prev, [playlistId]: [] }));
+        return [];
+      }
+    },
+    [playlistItemsById, playlists, user, showToast]
+  );
+
+  const handleCreatePlaylist = useCallback(
+    async (name: string, description: string): Promise<Playlist | null> => {
+      if (user) {
+        try {
+          const created = await createPlaylistDoc(user.uid, name, description);
+          setPlaylists((prev) => [created, ...prev]);
+          setPlaylistItemsById((prev) => ({ ...prev, [created.id]: [] }));
+          showToast(`Playlist "${created.name}" criada.`);
+          return created;
+        } catch (err) {
+          showToast(
+            isQuotaError(err)
+              ? 'Limite diário do banco atingido.'
+              : 'Não foi possível criar a playlist agora.'
+          );
+          return null;
+        }
+      }
+      const now = Date.now();
+      const created: Playlist = {
+        id: makeSafePlaylistId('local'),
+        name: name.trim().slice(0, 80),
+        description: description.trim().slice(0, 240),
+        coverThumbnail: '',
+        itemCount: 0,
+        createdAtMs: now,
+        updatedAtMs: now,
+        items: [],
+      };
+      const nextPlaylists = [created, ...playlists];
+      const nextMap = { ...playlistItemsById, [created.id]: [] };
+      setPlaylists(nextPlaylists);
+      setPlaylistItemsById(nextMap);
+      syncLocalPlaylists(nextPlaylists, nextMap);
+      showToast(`Playlist "${created.name}" criada.`);
+      return created;
+    },
+    [user, playlists, playlistItemsById, syncLocalPlaylists, showToast]
+  );
+
+  const handleUpdatePlaylist = useCallback(
+    async (playlistId: string, name: string, description: string) => {
+      const safeName = name.trim().slice(0, 80);
+      const safeDesc = description.trim().slice(0, 240);
+      const nextPlaylists = playlists.map((p) =>
+        p.id === playlistId ? { ...p, name: safeName, description: safeDesc, updatedAtMs: Date.now() } : p
+      );
+      setPlaylists(nextPlaylists);
+      setActivePlaylistQueue((prev) =>
+        prev && prev.playlistId === playlistId ? { ...prev, playlistName: safeName } : prev
+      );
+      if (user) {
+        try {
+          await updatePlaylistMetadataDoc(playlistId, safeName, safeDesc);
+          showToast('Playlist atualizada.');
+        } catch (err) {
+          if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
+        }
+      } else {
+        syncLocalPlaylists(nextPlaylists, playlistItemsById);
+        showToast('Playlist atualizada.');
+      }
+    },
+    [user, playlists, playlistItemsById, syncLocalPlaylists, showToast]
+  );
+
+  const handleDeletePlaylist = useCallback(
+    async (playlistId: string) => {
+      const nextPlaylists = playlists.filter((p) => p.id !== playlistId);
+      const nextMap = { ...playlistItemsById };
+      delete nextMap[playlistId];
+      setPlaylists(nextPlaylists);
+      setPlaylistItemsById(nextMap);
+      if (activePlaylistQueue?.playlistId === playlistId) {
+        setActivePlaylistQueue(null);
+      }
+      if (user) {
+        try {
+          await deletePlaylistDoc(user.uid, playlistId);
+          showToast('Playlist removida.');
+        } catch (err) {
+          if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
+        }
+      } else {
+        syncLocalPlaylists(nextPlaylists, nextMap);
+        showToast('Playlist removida.');
+      }
+    },
+    [user, playlists, playlistItemsById, activePlaylistQueue, syncLocalPlaylists, showToast]
+  );
+
+  const handleAddVideoToPlaylist = useCallback(
+    async (playlist: Playlist, video: VideoItem) => {
+      const currentItems = playlistItemsById[playlist.id] || [];
+      if (currentItems.some((i) => i.videoId === video.videoId)) {
+        showToast(`Já está em "${playlist.name}".`);
+        return;
+      }
+      if (user) {
+        try {
+          const { item, nextCover, nextCount } = await addVideoToPlaylistDoc(
+            user.uid,
+            playlist,
+            video,
+            currentItems
+          );
+          const nextItems = [...currentItems, item];
+          setPlaylistItemsById((prev) => ({ ...prev, [playlist.id]: nextItems }));
+          setPlaylists((prev) =>
+            prev.map((p) =>
+              p.id === playlist.id
+                ? { ...p, coverThumbnail: nextCover, itemCount: nextCount, updatedAtMs: Date.now() }
+                : p
+            )
+          );
+          showToast(`Salvo em "${playlist.name}".`);
+        } catch (err) {
+          showToast(
+            isQuotaError(err)
+              ? 'Limite diário do banco atingido.'
+              : 'Erro ao salvar vídeo na playlist.'
+          );
+        }
+      } else {
+        const maxPos = currentItems.reduce((acc, i) => Math.max(acc, i.position), -1);
+        const item: PlaylistItem = {
+          id: video.videoId,
+          videoId: video.videoId,
+          title: video.title.slice(0, 200),
+          channelName: video.channelName.slice(0, 120),
+          thumbnail: sanitizeThumbnailUrl(video.videoId, video.thumbnail),
+          duration: video.duration.slice(0, 20),
+          durationSeconds: video.durationSeconds || 0,
+          position: maxPos + 1,
+          addedAtMs: Date.now(),
+        };
+        const nextItems = [...currentItems, item];
+        const nextMap = { ...playlistItemsById, [playlist.id]: nextItems };
+        const nextCover = playlist.coverThumbnail || item.thumbnail;
+        const nextPlaylists = playlists.map((p) =>
+          p.id === playlist.id
+            ? { ...p, coverThumbnail: nextCover, itemCount: nextItems.length, updatedAtMs: Date.now() }
+            : p
+        );
+        setPlaylistItemsById(nextMap);
+        setPlaylists(nextPlaylists);
+        syncLocalPlaylists(nextPlaylists, nextMap);
+        showToast(`Salvo em "${playlist.name}".`);
+      }
+    },
+    [user, playlists, playlistItemsById, syncLocalPlaylists, showToast]
+  );
+
+  const handleRemoveVideoFromPlaylist = useCallback(
+    async (playlist: Playlist, videoId: string) => {
+      const currentItems = playlistItemsById[playlist.id] || [];
+      const remaining = currentItems.filter((i) => i.videoId !== videoId);
+      const nextCover = remaining[0]?.thumbnail || '';
+      const nextMap = { ...playlistItemsById, [playlist.id]: remaining };
+      const nextPlaylists = playlists.map((p) =>
+        p.id === playlist.id
+          ? { ...p, coverThumbnail: nextCover, itemCount: remaining.length, updatedAtMs: Date.now() }
+          : p
+      );
+      setPlaylistItemsById(nextMap);
+      setPlaylists(nextPlaylists);
+      if (user) {
+        try {
+          await removeVideoFromPlaylistDoc(playlist.id, videoId, remaining);
+          showToast('Vídeo removido da playlist.');
+        } catch (err) {
+          if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
+        }
+      } else {
+        syncLocalPlaylists(nextPlaylists, nextMap);
+        showToast('Vídeo removido da playlist.');
+      }
+    },
+    [user, playlists, playlistItemsById, syncLocalPlaylists, showToast]
+  );
+
+  const handleToggleVideoInPlaylist = useCallback(
+    async (playlist: Playlist, video: VideoItem, isInside: boolean) => {
+      if (isInside) {
+        await handleRemoveVideoFromPlaylist(playlist, video.videoId);
+      } else {
+        await handleAddVideoToPlaylist(playlist, video);
+      }
+    },
+    [handleAddVideoToPlaylist, handleRemoveVideoFromPlaylist]
+  );
+
+  const handleCreatePlaylistAndAdd = useCallback(
+    async (name: string, description: string, video: VideoItem) => {
+      const created = await handleCreatePlaylist(name, description);
+      if (created) {
+        await handleAddVideoToPlaylist(created, video);
+      }
+    },
+    [handleCreatePlaylist, handleAddVideoToPlaylist]
+  );
+
+  const handleAddVideoToPlaylistById = useCallback(
+    async (playlist: Playlist, videoId: string): Promise<boolean> => {
+      try {
+        const res = await fetch(`/api/youtube/video?id=${encodeURIComponent(videoId)}`);
+        const data = (await res.json()) as { video?: VideoItem };
+        const video: VideoItem = data.video || {
+          videoId,
+          title: `Vídeo ${videoId}`,
+          channelName: 'Canal do YouTube',
+          thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          duration: '',
+          durationSeconds: 0,
+          views: '',
+          publishedTime: '',
+        };
+        await handleAddVideoToPlaylist(playlist, video);
+        return true;
+      } catch {
+        showToast('Não foi possível obter os dados deste vídeo agora.');
+        return false;
+      }
+    },
+    [handleAddVideoToPlaylist, showToast]
+  );
+
+  const handleMovePlaylistItem = useCallback(
+    async (playlist: Playlist, index: number, direction: -1 | 1) => {
+      const items = [...(playlistItemsById[playlist.id] || [])];
+      const targetIndex = index + direction;
+      if (targetIndex < 0 || targetIndex >= items.length) return;
+      const itemA = items[index];
+      const itemB = items[targetIndex];
+      const updatedA = { ...itemA, position: itemB.position };
+      const updatedB = { ...itemB, position: itemA.position };
+      items[index] = updatedB;
+      items[targetIndex] = updatedA;
+      items.sort((a, b) => a.position - b.position);
+      const nextMap = { ...playlistItemsById, [playlist.id]: items };
+      const nextCover = items[0]?.thumbnail || '';
+      const nextPlaylists = playlists.map((p) =>
+        p.id === playlist.id ? { ...p, coverThumbnail: nextCover, updatedAtMs: Date.now() } : p
+      );
+      setPlaylistItemsById(nextMap);
+      setPlaylists(nextPlaylists);
+      if (user) {
+        try {
+          await swapPlaylistItemPositionsDoc(playlist.id, itemA, itemB);
+        } catch (err) {
+          if (isQuotaError(err)) showToast('Limite diário do banco atingido.');
+        }
+      } else {
+        syncLocalPlaylists(nextPlaylists, nextMap);
+      }
+    },
+    [user, playlists, playlistItemsById, syncLocalPlaylists, showToast]
+  );
+
+  const handlePlayPlaylist = useCallback(
+    (playlist: Playlist, items: PlaylistItem[], startIndex = 0, shuffle = false) => {
+      if (items.length === 0) return;
+      let ordered: VideoItem[] = items.map((i) => ({
+        videoId: i.videoId,
+        title: i.title,
+        channelName: i.channelName,
+        thumbnail: i.thumbnail,
+        duration: i.duration,
+        durationSeconds: i.durationSeconds,
+        views: '',
+        publishedTime: '',
+      }));
+      if (shuffle && ordered.length > 1) {
+        for (let i = ordered.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [ordered[i], ordered[j]] = [ordered[j], ordered[i]];
+        }
+      }
+      const safeStart = Math.max(0, Math.min(ordered.length - 1, startIndex));
+      setActivePlaylistQueue({
+        playlistId: playlist.id,
+        playlistName: playlist.name,
+        items: ordered,
+        index: safeStart,
+      });
+      openVideo(ordered[safeStart], 'Música', false);
+    },
+    [openVideo]
+  );
+
+  const handlePlayPlaylistFromHome = useCallback(
+    async (playlist: Playlist, shuffle: boolean) => {
+      const items = await ensurePlaylistItemsLoaded(playlist.id);
+      if (items.length === 0) {
+        showToast('Essa playlist ainda está vazia.');
+        setView('playlists');
+        return;
+      }
+      handlePlayPlaylist(playlist, items, 0, shuffle);
+    },
+    [ensurePlaylistItemsLoaded, handlePlayPlaylist, showToast]
+  );
+
+  // Up next queue: follows active custom playlist when set, otherwise search results or history
   const upNextVideos = useMemo(() => {
+    if (activePlaylistQueue) {
+      return activePlaylistQueue.items.slice(activePlaylistQueue.index + 1);
+    }
     const activeId = currentVideo?.videoId;
     const fromSearch = searchResults.filter((v) => v.videoId !== activeId);
     if (fromSearch.length > 0) return fromSearch.slice(0, 12);
@@ -1108,41 +1610,71 @@ export default function App() {
         views: '',
         publishedTime: '',
       }));
-  }, [currentVideo, searchResults, watchHistory]);
+  }, [activePlaylistQueue, currentVideo, searchResults, watchHistory]);
 
   const handleNextVideo = useCallback(() => {
+    if (activePlaylistQueue) {
+      const nextIdx = activePlaylistQueue.index + 1;
+      if (nextIdx < activePlaylistQueue.items.length) {
+        setActivePlaylistQueue({ ...activePlaylistQueue, index: nextIdx });
+        openVideo(activePlaylistQueue.items[nextIdx], 'Assistidos', false);
+      }
+      return;
+    }
     if (upNextVideos.length > 0) {
       openVideo(upNextVideos[0]);
     }
-  }, [upNextVideos, openVideo]);
+  }, [activePlaylistQueue, upNextVideos, openVideo]);
 
   const handlePrevVideo = useCallback(() => {
+    if (activePlaylistQueue) {
+      const prevIdx = activePlaylistQueue.index - 1;
+      if (prevIdx >= 0) {
+        setActivePlaylistQueue({ ...activePlaylistQueue, index: prevIdx });
+        openVideo(activePlaylistQueue.items[prevIdx], 'Assistidos', false);
+      }
+      return;
+    }
     if (playStack.length > 0) {
       const [previous, ...rest] = playStack;
       setPlayStack(rest);
       openVideo(previous, 'Assistidos', false);
     }
-  }, [playStack, openVideo]);
+  }, [activePlaylistQueue, playStack, openVideo]);
 
   const handleVideoEnded = useCallback(() => {
     handleNextVideo();
   }, [handleNextVideo]);
 
-  const navItems: Array<{ id: AppView; label: string; icon: typeof Compass; hidden?: boolean }> = [
+  const navItems: Array<{
+    id: AppView;
+    label: string;
+    icon: typeof Compass;
+    hidden?: boolean;
+    desktopOnly?: boolean;
+  }> = [
+    { id: 'home', label: 'Início', icon: Home },
+    { id: 'playlists', label: 'Playlists', icon: ListMusic },
     { id: 'explore', label: 'Explorar', icon: Compass },
-    { id: 'movies', label: 'Filmes', icon: Film },
+    { id: 'movies', label: 'Filmes', icon: Film, desktopOnly: true },
     { id: 'audio', label: 'Áudio', icon: Headphones, hidden: !isMobileOS },
-    { id: 'watch', label: 'Assistindo', icon: Play, hidden: !currentVideo },
+    { id: 'watch', label: 'Tocando agora', icon: Play, hidden: !currentVideo, desktopOnly: true },
     { id: 'history', label: 'Histórico', icon: History },
-    { id: 'settings', label: 'Ajustes de pulos', icon: SlidersHorizontal },
+    { id: 'settings', label: 'Ajustes de pulos', icon: SlidersHorizontal, desktopOnly: true },
   ];
-  const visibleNavItems = navItems.filter((i) => !i.hidden);
+  const visibleNavItems = navItems.filter((i) => !i.hidden && !i.desktopOnly);
   const mobileGridClass =
     visibleNavItems.length >= 6
       ? 'grid-cols-6'
       : visibleNavItems.length === 5
         ? 'grid-cols-5'
         : 'grid-cols-4';
+
+  const showingAudioMiniBar =
+    isMobileOS && Boolean(activeAudioTrack) && view !== 'audio' && lastActiveMedia === 'audio';
+  const showingYouTubeMiniBar =
+    Boolean(currentVideo) && view !== 'watch' && !showingAudioMiniBar;
+  const hasAnyMiniBar = showingAudioMiniBar || showingYouTubeMiniBar;
 
   return (
     <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-[#0C0D10] text-[#F4F5F7]">
@@ -1160,7 +1692,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setView('explore')}
+              onClick={() => setView('home')}
               className="font-display text-base font-bold tracking-tight text-[#F4F5F7] sm:text-xl whitespace-nowrap shrink-0"
             >
               Corto
@@ -1180,7 +1712,7 @@ export default function App() {
                     ? 'Buscar filme grátis...'
                     : view === 'audio' && isMobileOS
                       ? 'Buscar podcast...'
-                      : 'Buscar ou colar link...'
+                      : 'Buscar música, artista ou link...'
                 }
                 className="h-9 w-full min-w-0 rounded-l-lg border border-r-0 border-white/10 bg-[#13151A] pr-7 pl-8 text-base text-[#F4F5F7] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25 sm:h-10 sm:pr-8 sm:pl-9 sm:text-sm"
               />
@@ -1206,7 +1738,19 @@ export default function App() {
             </button>
           </form>
 
-          <div className="flex items-center gap-1.5 shrink-0 sm:gap-2">
+          <div className="flex items-center gap-1 shrink-0 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setView('settings')}
+              aria-label="Ajustes de pulos"
+              className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors lg:hidden ${
+                view === 'settings'
+                  ? 'bg-[#181B22] text-[#E5484D]'
+                  : 'text-[#969BA8] hover:bg-white/8 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
             <PWAInstallButton variant="compact" />
             {user ? (
               <div className="flex items-center gap-2">
@@ -1331,11 +1875,37 @@ export default function App() {
         {/* Main Content Viewport */}
         <main
           className={`min-w-0 flex-1 overflow-x-clip px-3 py-4 sm:px-6 lg:px-8 lg:py-7 ${
-            isMobileOS && activeAudioTrack && view !== 'audio'
-              ? 'main-pb-mobile-audio'
-              : 'main-pb-mobile'
+            hasAnyMiniBar ? 'main-pb-mobile-audio' : 'main-pb-mobile'
           }`}
         >
+          {view === 'home' && (
+            <HomeView
+              musicPrefs={musicPrefs}
+              playlists={playlists}
+              watchHistory={watchHistory}
+              recommendations={homeRecs}
+              activeTasteKey={activeTasteChip?.key || ''}
+              isLoadingRecommendations={isLoadingHomeRecs}
+              recommendationsError={homeRecsError}
+              isMobileOS={isMobileOS}
+              activeVideoId={currentVideo?.videoId}
+              onSaveMusicPrefs={handleSaveMusicPrefs}
+              onSelectTasteChip={(chip) => fetchHomeRecommendations(chip)}
+              onRefreshRecommendations={() => {
+                if (activeTasteChip) fetchHomeRecommendations(activeTasteChip);
+              }}
+              onPlayVideo={(video, folder) => {
+                setActivePlaylistQueue(null);
+                openVideo(video, folder || 'Música');
+              }}
+              onSaveToPlaylist={(video) => setPickerVideo(video)}
+              onOpenPlaylists={() => setView('playlists')}
+              onPlayPlaylist={handlePlayPlaylistFromHome}
+              onCreatePlaylistQuick={() => setView('playlists')}
+              onNavigate={(target) => setView(target)}
+            />
+          )}
+
           {view === 'explore' && (
             <div className="mx-auto w-full max-w-[1400px]">
               {/* Interactive Topic Shortcuts */}
@@ -1347,7 +1917,7 @@ export default function App() {
                       key={topic}
                       type="button"
                       onClick={() => performSearch(topic, true)}
-                      className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`min-h-[38px] rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[32px] ${
                         isActive
                           ? 'bg-[#F4F5F7] text-[#0C0D10]'
                           : 'bg-[#181B22] text-[#969BA8] hover:bg-[#222631] hover:text-white'
@@ -1357,16 +1927,24 @@ export default function App() {
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => setView('movies')}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-white/10 bg-transparent px-3.5 py-1.5 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-[#181B22] hover:text-white whitespace-nowrap shrink-0 sm:min-h-[32px]"
+                >
+                  <Film className="h-3.5 w-3.5" />
+                  Filmes grátis
+                </button>
               </div>
 
               {/* Section Header */}
               <div className="mt-5 flex items-baseline justify-between gap-4 border-b border-white/8 pb-3">
                 <h1 className="font-display text-lg font-semibold text-[#F4F5F7] truncate">
-                  {activeQuery ? `Resultados para "${activeQuery}"` : 'Explorar vídeos'}
+                  {activeQuery ? `Resultados para "${activeQuery}"` : 'Explorar músicas e vídeos'}
                 </h1>
                 {!isSearching && searchResults.length > 0 && (
                   <span className="shrink-0 font-mono text-xs text-[#666C7A] tabular-nums">
-                    {searchResults.length} vídeos
+                    {searchResults.length} resultados
                   </span>
                 )}
               </div>
@@ -1377,7 +1955,7 @@ export default function App() {
                   <p className="text-sm text-[#D1D5DB]">{searchError}</p>
                   <button
                     type="button"
-                    onClick={() => performSearch(activeQuery || 'Documentários em português', false)}
+                    onClick={() => performSearch(activeQuery || 'MPB músicas brasileiras', false)}
                     className="mt-4 rounded-lg bg-[#E5484D] px-4 py-2 text-xs font-medium text-white hover:bg-[#EF5A5F]"
                   >
                     Tentar novamente
@@ -1402,7 +1980,14 @@ export default function App() {
               {!isSearching && !searchError && searchResults.length > 0 && (
                 <div className="mt-6 grid grid-cols-1 gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                   {searchResults.map((video) => (
-                    <VideoCard key={video.videoId} video={video} onSelect={openVideo} />
+                    <VideoCard
+                      key={video.videoId}
+                      video={video}
+                      onSelect={(selected) => {
+                        setActivePlaylistQueue(null);
+                        openVideo(selected);
+                      }}
+                    />
                   ))}
                 </div>
               )}
@@ -1412,25 +1997,35 @@ export default function App() {
                 <div className="mt-16 text-center">
                   <Search className="mx-auto h-8 w-8 text-[#666C7A]" />
                   <p className="mt-3 text-sm font-medium text-[#D1D5DB]">
-                    Nenhum vídeo encontrado
+                    {activeQuery
+                      ? 'Nenhum resultado encontrado'
+                      : 'Busque uma música, artista, vídeo ou cole um link'}
                   </p>
                   <p className="mt-1 text-xs text-[#666C7A]">
-                    Tente outro termo de pesquisa ou cole diretamente o link de um vídeo do YouTube acima.
+                    {activeQuery
+                      ? 'Tente outro termo ou cole diretamente o link do YouTube na barra acima.'
+                      : 'Sua música atual continua tocando enquanto você pesquisa ou troca de faixa.'}
                   </p>
                 </div>
               )}
             </div>
           )}
 
-          {view === 'watch' && currentVideo && (
-            <div className="mx-auto w-full max-w-[1440px]">
+          {/* Persistent YouTube Player: stays mounted across ALL views so music never stops when navigating */}
+          {currentVideo && (
+            <div className={view === 'watch' ? 'mx-auto w-full max-w-[1440px]' : ''}>
               <div
-                className={`grid gap-8 ${
-                  theaterMode ? 'grid-cols-1' : 'grid-cols-1 xl:grid-cols-[1fr_360px]'
-                }`}
+                className={
+                  view === 'watch'
+                    ? `grid gap-8 ${
+                        theaterMode ? 'grid-cols-1' : 'grid-cols-1 xl:grid-cols-[1fr_360px]'
+                      }`
+                    : ''
+                }
               >
-                <div className="min-w-0">
+                <div className={view === 'watch' ? 'min-w-0' : ''}>
                   <YouTubePlayer
+                    ref={ytPlayerRef}
                     video={currentVideo}
                     sponsorSegments={sponsorSegments}
                     customSegments={customSegments}
@@ -1438,6 +2033,15 @@ export default function App() {
                     preferences={preferences}
                     historyEntry={currentHistoryEntry}
                     theaterMode={theaterMode}
+                    minimized={view !== 'watch'}
+                    hideMiniBar={showingAudioMiniBar}
+                    onExpand={() => {
+                      setView('watch');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    onClose={handleCloseYouTube}
+                    mediaSessionActive={lastActiveMedia === 'youtube'}
+                    onPlaybackStart={handlePauseLocalAudio}
                     onToggleTheater={() => setTheaterMode((v) => !v)}
                     onToggleAutoSkip={() =>
                       handleUpdatePreferences({ autoSkipEnabled: !preferences.autoSkipEnabled })
@@ -1470,15 +2074,30 @@ export default function App() {
                     onNextVideo={handleNextVideo}
                     onPrevVideo={handlePrevVideo}
                     hasNext={upNextVideos.length > 0}
-                    hasPrev={playStack.length > 0}
+                    hasPrev={
+                      activePlaylistQueue
+                        ? activePlaylistQueue.index > 0
+                        : playStack.length > 0
+                    }
+                    onSaveToPlaylist={() => setPickerVideo(currentVideo)}
+                    activePlaylistInfo={
+                      activePlaylistQueue
+                        ? {
+                            name: activePlaylistQueue.playlistName,
+                            index: activePlaylistQueue.index,
+                            total: activePlaylistQueue.items.length,
+                            onExit: () => setActivePlaylistQueue(null),
+                          }
+                        : undefined
+                    }
                   />
                 </div>
 
-                {/* Up Next Queue */}
-                {upNextVideos.length > 0 && (
+                {/* Up Next Queue (Watch view only) */}
+                {view === 'watch' && upNextVideos.length > 0 && (
                   <aside className="min-w-0">
                     <h2 className="mb-3 font-display text-sm font-semibold text-[#F4F5F7]">
-                      A seguir
+                      {activePlaylistQueue ? `Na playlist · ${activePlaylistQueue.playlistName}` : 'A seguir'}
                     </h2>
                     <div
                       className={
@@ -1488,7 +2107,22 @@ export default function App() {
                       }
                     >
                       {upNextVideos.map((v) => (
-                        <VideoCard key={v.videoId} video={v} onSelect={openVideo} compact />
+                        <VideoCard
+                          key={v.videoId}
+                          video={v}
+                          onSelect={(selected) => {
+                            if (activePlaylistQueue) {
+                              const idx = activePlaylistQueue.items.findIndex(
+                                (item) => item.videoId === selected.videoId
+                              );
+                              if (idx >= 0) {
+                                setActivePlaylistQueue({ ...activePlaylistQueue, index: idx });
+                              }
+                            }
+                            openVideo(selected, 'Assistidos', !activePlaylistQueue);
+                          }}
+                          compact
+                        />
                       ))}
                     </div>
                   </aside>
@@ -1504,7 +2138,10 @@ export default function App() {
               isLoading={isLoadingMovies}
               error={movieError}
               onSearch={searchMovies}
-              onSelectMovie={(video) => openVideo(video, 'Filmes')}
+              onSelectMovie={(video) => {
+                setActivePlaylistQueue(null);
+                openVideo(video, 'Filmes');
+              }}
             />
           )}
 
@@ -1541,12 +2178,30 @@ export default function App() {
             />
           )}
 
+          {view === 'playlists' && (
+            <PlaylistsView
+              playlists={playlists}
+              playlistItemsById={playlistItemsById}
+              isSignedIn={Boolean(user)}
+              onEnsureItemsLoaded={ensurePlaylistItemsLoaded}
+              onCreatePlaylist={handleCreatePlaylist}
+              onUpdatePlaylist={handleUpdatePlaylist}
+              onDeletePlaylist={handleDeletePlaylist}
+              onAddVideoById={handleAddVideoToPlaylistById}
+              onRemoveVideo={handleRemoveVideoFromPlaylist}
+              onMoveItem={handleMovePlaylistItem}
+              onPlayPlaylist={handlePlayPlaylist}
+              onSignIn={handleSignIn}
+            />
+          )}
+
           {view === 'history' && (
             <HistoryView
               watchHistory={watchHistory}
               searchHistory={searchHistory}
               isSignedIn={Boolean(user)}
-              onPlayVideo={(item) =>
+              onPlayVideo={(item) => {
+                setActivePlaylistQueue(null);
                 openVideo({
                   videoId: item.videoId,
                   title: item.title,
@@ -1556,8 +2211,8 @@ export default function App() {
                   durationSeconds: item.durationSeconds,
                   views: '',
                   publishedTime: '',
-                })
-              }
+                });
+              }}
               onRunSearch={(q) => performSearch(q, true)}
               onUpdateWatchEntry={handleUpdateWatchEntry}
               onDeleteWatchEntry={handleDeleteWatchEntry}
@@ -1566,6 +2221,9 @@ export default function App() {
               onDeleteSearchEntry={handleDeleteSearchEntry}
               onClearSearchHistory={handleClearSearchHistory}
               onSignIn={handleSignIn}
+              onOpenPlaylists={() => setView('playlists')}
+              playlistCount={playlists.length}
+              onSaveToPlaylist={(video) => setPickerVideo(video)}
             />
           )}
 
@@ -1581,7 +2239,11 @@ export default function App() {
           ref={audioRef}
           playsInline
           preload="auto"
-          onPlay={() => setIsAudioPlaying(true)}
+          onPlay={() => {
+            ytPlayerRef.current?.pause();
+            setLastActiveMedia('audio');
+            setIsAudioPlaying(true);
+          }}
           onPause={() => setIsAudioPlaying(false)}
           onTimeUpdate={(e) => setAudioCurrentTime(e.currentTarget.currentTime)}
           onLoadedMetadata={(e) => {
@@ -1604,10 +2266,9 @@ export default function App() {
       )}
 
       {/* Persistent Mini Audio Bar above Mobile Tab Bar when playing outside Áudio view */}
-      {isMobileOS && activeAudioTrack && view !== 'audio' && (
+      {showingAudioMiniBar && activeAudioTrack && (
         <div
-          className="fixed right-2 left-2 z-30 flex items-center gap-2.5 rounded-xl border border-white/12 bg-[#14171E]/95 p-2 shadow-2xl backdrop-blur-md lg:hidden"
-          style={{ bottom: 'calc(3.75rem + env(safe-area-inset-bottom, 0px))' }}
+          className="mini-player-pos fixed right-2 left-2 z-40 flex items-center gap-2.5 rounded-xl border border-white/12 bg-[#14171E]/95 p-2 shadow-2xl backdrop-blur-md lg:hidden"
         >
           <button
             type="button"
@@ -1685,6 +2346,17 @@ export default function App() {
         </div>
       </nav>
 
+      {/* Quick Save-to-Playlist Modal */}
+      <PlaylistPickerModal
+        video={pickerVideo}
+        playlists={playlists}
+        playlistItemsById={playlistItemsById}
+        onEnsureItemsLoaded={ensurePlaylistItemsLoaded}
+        onToggleVideo={handleToggleVideoInPlaylist}
+        onCreateAndAdd={handleCreatePlaylistAndAdd}
+        onClose={() => setPickerVideo(null)}
+      />
+
       {/* Offline Connectivity Notice */}
       <OfflineBanner />
 
@@ -1693,13 +2365,9 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          style={{
-            bottom:
-              isMobileOS && activeAudioTrack && view !== 'audio'
-                ? 'calc(8rem + env(safe-area-inset-bottom, 0px))'
-                : 'calc(4.5rem + env(safe-area-inset-bottom, 0px))',
-          }}
-          className="fixed right-3 left-3 z-50 rounded-lg border border-white/12 bg-[#181B22] px-4 py-2.5 text-center text-xs font-medium text-[#F4F5F7] shadow-xl sm:left-auto sm:right-5 sm:max-w-sm sm:text-left lg:!bottom-5"
+          className={`fixed right-3 left-3 z-50 rounded-lg border border-white/12 bg-[#181B22] px-4 py-2.5 text-center text-xs font-medium text-[#F4F5F7] shadow-xl sm:left-auto sm:right-5 sm:max-w-sm sm:text-left ${
+            hasAnyMiniBar ? 'toast-pos-mini' : 'toast-pos'
+          }`}
         >
           {toast}
         </div>

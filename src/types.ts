@@ -94,7 +94,51 @@ export interface AudioTrack {
   durationLabel?: string;
 }
 
-export type AppView = 'explore' | 'movies' | 'audio' | 'watch' | 'history' | 'settings';
+export interface PlaylistItem {
+  id: string; // matches videoId (11 chars)
+  videoId: string;
+  title: string;
+  channelName: string;
+  thumbnail: string;
+  duration: string;
+  durationSeconds: number;
+  position: number;
+  addedAtMs: number;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description: string;
+  coverThumbnail: string;
+  itemCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  items?: PlaylistItem[];
+}
+
+export interface ActivePlaylistQueue {
+  playlistId: string;
+  playlistName: string;
+  items: VideoItem[];
+  index: number;
+}
+
+export interface MusicPreferences {
+  genres: string[];
+  artists: string[];
+  updatedAtMs: number;
+}
+
+export type AppView =
+  | 'home'
+  | 'explore'
+  | 'movies'
+  | 'audio'
+  | 'playlists'
+  | 'watch'
+  | 'history'
+  | 'settings';
 
 export const DEFAULT_FOLDERS = [
   'Assistidos',

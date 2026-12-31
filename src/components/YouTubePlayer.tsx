@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   FastForward,
   Folder,
   Headphones,
   Info,
+  ListMusic,
+  ListPlus,
   Maximize2,
   Minimize2,
   Moon,
@@ -100,6 +102,12 @@ function loadYouTubeIframeAPI(): Promise<void> {
   return ytApiPromise;
 }
 
+export interface YouTubePlayerHandle {
+  pause: () => void;
+  play: () => void;
+  togglePlay: () => void;
+}
+
 interface YouTubePlayerProps {
   video: VideoItem;
   sponsorSegments: SkipSegment[];
@@ -122,33 +130,57 @@ interface YouTubePlayerProps {
   onPrevVideo?: () => void;
   hasNext?: boolean;
   hasPrev?: boolean;
+  onSaveToPlaylist?: () => void;
+  activePlaylistInfo?: {
+    name: string;
+    index: number;
+    total: number;
+    onExit: () => void;
+  };
+  minimized?: boolean;
+  hideMiniBar?: boolean;
+  onExpand?: () => void;
+  onClose?: () => void;
+  mediaSessionActive?: boolean;
+  onPlaybackStart?: () => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
-export function YouTubePlayer({
-  video,
-  sponsorSegments,
-  customSegments,
-  loadingSegments,
-  preferences,
-  historyEntry,
-  theaterMode,
-  onToggleTheater,
-  onToggleAutoSkip,
-  onChangePlaybackRate,
-  onSegmentSkipped,
-  onToggleFavorite,
-  onChangeFolder,
-  onSaveNote,
-  onAddCustomSkip,
-  onDeleteCustomSkip,
-  onVideoEnded,
-  onNextVideo,
-  onPrevVideo,
-  hasNext = false,
-  hasPrev = false,
-}: YouTubePlayerProps) {
+export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>(function YouTubePlayer(
+  {
+    video,
+    sponsorSegments,
+    customSegments,
+    loadingSegments,
+    preferences,
+    historyEntry,
+    theaterMode,
+    onToggleTheater,
+    onToggleAutoSkip,
+    onChangePlaybackRate,
+    onSegmentSkipped,
+    onToggleFavorite,
+    onChangeFolder,
+    onSaveNote,
+    onAddCustomSkip,
+    onDeleteCustomSkip,
+    onVideoEnded,
+    onNextVideo,
+    onPrevVideo,
+    hasNext = false,
+    hasPrev = false,
+    onSaveToPlaylist,
+    activePlaylistInfo,
+    minimized = false,
+    hideMiniBar = false,
+    onExpand,
+    onClose,
+    mediaSessionActive = true,
+    onPlaybackStart,
+  },
+  ref
+) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const skippedIdsRef = useRef<Set<string>>(new Set());
@@ -171,9 +203,10 @@ export function YouTubePlayer({
   const [shareCopied, setShareCopied] = useState(false);
   const [musicMode, setMusicMode] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('corto_music_mode_v1') === '1';
+      const saved = localStorage.getItem('corto_music_mode_v1');
+      return saved === null ? true : saved === '1';
     } catch {
-      return false;
+      return true;
     }
   });
   const [repeatOne, setRepeatOne] = useState(false);
@@ -212,6 +245,7 @@ export function YouTubePlayer({
     onVideoEnded,
     onNextVideo,
     onPrevVideo,
+    onPlaybackStart,
   });
 
   useEffect(() => {
@@ -225,6 +259,7 @@ export function YouTubePlayer({
       onVideoEnded,
       onNextVideo,
       onPrevVideo,
+      onPlaybackStart,
     };
   }, [
     allSegments,
@@ -236,6 +271,7 @@ export function YouTubePlayer({
     onVideoEnded,
     onNextVideo,
     onPrevVideo,
+    onPlaybackStart,
   ]);
 
   useEffect(() => {
@@ -324,6 +360,7 @@ export function YouTubePlayer({
             if (!state) return;
             if (e.data === state.PLAYING) {
               setIsPlaying(true);
+              latestRef.current.onPlaybackStart?.();
               const dur = e.target.getDuration();
               if (dur > 0) setDuration(dur);
             } else if (e.data === state.PAUSED || e.data === state.BUFFERING) {
@@ -427,6 +464,30 @@ export function YouTubePlayer({
     else p.playVideo();
   }, [isPlaying]);
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      pause: () => {
+        try {
+          playerRef.current?.pauseVideo();
+        } catch {
+          // Ignore
+        }
+      },
+      play: () => {
+        try {
+          playerRef.current?.playVideo();
+        } catch {
+          // Ignore
+        }
+      },
+      togglePlay: () => {
+        handleTogglePlay();
+      },
+    }),
+    [handleTogglePlay]
+  );
+
   const handleSeekBy = useCallback(
     (delta: number) => {
       const p = playerRef.current;
@@ -453,8 +514,9 @@ export function YouTubePlayer({
     return allSegments.find((s) => s.startTime > currentTime) || null;
   }, [allSegments, currentTime]);
 
-  // Keyboard shortcuts (ignored when typing in inputs/textareas)
+  // Keyboard shortcuts (ignored when minimized or typing in inputs/textareas)
   useEffect(() => {
+    if (minimized) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -476,10 +538,11 @@ export function YouTubePlayer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleSeekBy, handleSeekTo, currentOrNextSegment, dimScreen]);
+  }, [minimized, handleTogglePlay, handleSeekBy, handleSeekTo, currentOrNextSegment, dimScreen]);
 
   // Media Session API for mobile lock-screen / Dynamic Island / headphone controls
   useEffect(() => {
+    if (!mediaSessionActive) return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
     const hqThumb = `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`;
@@ -538,6 +601,7 @@ export function YouTubePlayer({
       safeSet('nexttrack', null);
     };
   }, [
+    mediaSessionActive,
     video.videoId,
     video.title,
     video.channelName,
@@ -548,6 +612,7 @@ export function YouTubePlayer({
   ]);
 
   useEffect(() => {
+    if (!mediaSessionActive) return;
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
     if (duration > 0 && 'setPositionState' in navigator.mediaSession) {
@@ -561,7 +626,7 @@ export function YouTubePlayer({
         // Ignore invalid position states
       }
     }
-  }, [isPlaying, currentTime, duration, preferences.playbackRate]);
+  }, [mediaSessionActive, isPlaying, currentTime, duration, preferences.playbackRate]);
 
   // Screen Wake Lock so iPhone / Android keeps playing without auto-locking
   useEffect(() => {
@@ -687,10 +752,26 @@ export function YouTubePlayer({
 
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
+  const playerShellClass = minimized
+    ? hideMiniBar
+      ? 'pointer-events-none fixed right-2 bottom-2 h-px w-px overflow-hidden opacity-0'
+      : 'mini-player-pos fixed right-2 left-2 z-40 flex items-center gap-2.5 overflow-hidden rounded-xl border border-white/12 bg-[#14171E]/95 p-2 shadow-2xl backdrop-blur-md lg:right-5 lg:left-[calc(15rem+1.25rem)] lg:gap-3 lg:px-3 lg:py-2.5'
+    : `relative w-full overflow-hidden rounded-xl ring-1 ring-white/10 ${
+        musicMode ? 'bg-[#07080B]' : 'bg-black'
+      }`;
+
+  const iframeSlotClass = minimized
+    ? 'relative h-10 w-16 shrink-0 overflow-hidden rounded-md bg-black'
+    : musicMode
+      ? showMiniVideoInMusicMode
+        ? 'relative z-10 mx-auto aspect-video w-full max-w-md border-b border-white/10 bg-black'
+        : 'pointer-events-none absolute right-2 bottom-2 h-px w-px overflow-hidden opacity-0'
+      : 'relative aspect-video w-full';
+
   return (
     <div className="w-full">
       {/* OLED Battery-Saving Dimmer Overlay (keeps iPhone awake without screen glare) */}
-      {dimScreen && (
+      {!minimized && dimScreen && (
         <div
           role="dialog"
           aria-modal="true"
@@ -759,38 +840,113 @@ export function YouTubePlayer({
         </div>
       )}
 
-      {/* Main Player Surface (YouTube iframe stays mounted at all times so iOS keeps playing) */}
-      <div
-        className={`relative w-full overflow-hidden rounded-xl ring-1 ring-white/10 ${
-          musicMode ? 'bg-[#07080B]' : 'bg-black'
-        }`}
-      >
-        {/* Ambient artwork wash in Music Mode */}
-        {musicMode && (
-          <img
-            src={video.thumbnail}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-20 blur-3xl"
+      {/* Main Player Surface (YouTube iframe stays mounted at all times for seamless background play) */}
+      <div className={playerShellClass}>
+        {/* Top thin progress bar when minimized */}
+        <div className={minimized ? 'pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-white/10' : 'hidden'}>
+          <div
+            className="h-full bg-[#E5484D] transition-[width] duration-200"
+            style={{ width: `${progressPct}%` }}
           />
-        )}
-
-        {/* Actual YouTube IFrame container — kept mounted & unclipped when video visible or compact */}
-        <div
-          className={
-            musicMode
-              ? showMiniVideoInMusicMode
-                ? 'relative z-10 mx-auto aspect-video w-full max-w-md border-b border-white/10 bg-black'
-                : 'pointer-events-none absolute right-2 bottom-2 h-px w-px overflow-hidden opacity-0'
-              : 'relative aspect-video w-full'
-          }
-        >
-          <div ref={containerRef} className="h-full w-full" />
         </div>
 
+        {/* Ambient artwork wash in full Music Mode */}
+        <img
+          src={video.thumbnail}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          className={
+            !minimized && musicMode
+              ? 'pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-20 blur-3xl'
+              : 'hidden'
+          }
+        />
+
+        {/* Actual YouTube IFrame container — ALWAYS in this exact tree slot so navigation never unmounts it */}
+        <div className={iframeSlotClass}>
+          <div ref={containerRef} className="h-full w-full" />
+          {minimized && musicMode && (
+            <img
+              src={video.thumbnail}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+            />
+          )}
+        </div>
+
+        {/* Compact Docked Mini-Player Controls (shown while browsing other tabs) */}
+        {minimized && (
+          <>
+            <button
+              type="button"
+              onClick={onExpand}
+              className="flex min-w-0 flex-1 flex-col justify-center text-left"
+              title="Abrir player completo"
+            >
+              <span className="truncate text-xs font-medium text-[#F4F5F7] sm:text-sm">
+                {video.title}
+              </span>
+              <span className="truncate text-[11px] text-[#969BA8]">
+                {video.channelName}
+                {activePlaylistInfo
+                  ? ` · ${activePlaylistInfo.name} (${activePlaylistInfo.index + 1}/${activePlaylistInfo.total})`
+                  : ''}
+                {duration > 0 ? ` · ${formatTime(currentTime)}/${formatTime(duration)}` : ''}
+              </span>
+            </button>
+
+            <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+              <button
+                type="button"
+                onClick={() => (currentTime > 3 || !hasPrev ? handleSeekTo(0) : onPrevVideo?.())}
+                aria-label="Faixa anterior"
+                className="hidden h-9 w-9 items-center justify-center rounded-full text-[#D1D5DB] transition-colors hover:bg-white/10 hover:text-white sm:inline-flex"
+              >
+                <SkipBack className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleTogglePlay}
+                aria-label={isPlaying ? 'Pausar' : 'Reproduzir'}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-[#F4F5F7] text-[#0C0D10] transition-transform active:scale-95 hover:bg-white"
+              >
+                {isPlaying ? (
+                  <Pause className="h-4 w-4" fill="currentColor" />
+                ) : (
+                  <Play className="ml-0.5 h-4 w-4" fill="currentColor" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNextVideo?.()}
+                disabled={!hasNext}
+                aria-label="Próxima faixa"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#D1D5DB] transition-colors hover:bg-white/10 hover:text-white disabled:opacity-30"
+              >
+                <SkipForward className="h-4 w-4" />
+              </button>
+
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Fechar player"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#969BA8] transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </>
+        )}
+
         {/* Immersive Music Mode UI */}
-        {musicMode && (
+        {!minimized && musicMode && (
           <div className="relative z-10 flex flex-col items-center px-4 py-5 sm:px-8 sm:py-9">
             <div className="flex w-full flex-wrap items-center justify-between gap-2 pb-4 sm:pb-5">
               <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tracking-wide text-[#D1D5DB] uppercase">
@@ -971,7 +1127,7 @@ export function YouTubePlayer({
         )}
 
         {/* Transient Skip Confirmation Toast */}
-        {skipNotice && (
+        {!minimized && skipNotice && (
           <div className="pointer-events-none absolute top-4 right-4 z-20 flex items-center gap-2 rounded-lg bg-[#0C0D10]/90 px-3.5 py-2 text-xs font-medium text-white backdrop-blur-sm ring-1 ring-emerald-500/40">
             <FastForward className="h-3.5 w-3.5 text-emerald-400" />
             <span>
@@ -982,6 +1138,8 @@ export function YouTubePlayer({
         )}
       </div>
 
+      {/* Full Watch-Only Controls (hidden while browsing other screens in minimized mode) */}
+      <div className={minimized ? 'hidden' : ''}>
       {/* Interactive SponsorBlock / Custom Timeline Bar */}
       <div className="mt-3">
         <div
@@ -1152,6 +1310,27 @@ export function YouTubePlayer({
         </div>
       </div>
 
+      {/* Active Custom Playlist Strip */}
+      {activePlaylistInfo && (
+        <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-[#E5484D]/25 bg-[#E5484D]/10 px-3 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2 text-[#F4F5F7]">
+            <ListMusic className="h-3.5 w-3.5 shrink-0 text-[#E5484D]" />
+            <span className="truncate font-medium">{activePlaylistInfo.name}</span>
+            <span className="shrink-0 font-mono text-[11px] text-[#D1D5DB] tabular-nums">
+              {activePlaylistInfo.index + 1}/{activePlaylistInfo.total}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={activePlaylistInfo.onExit}
+            aria-label="Sair da playlist"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#D1D5DB] hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Title, Metadata & History Organization Controls */}
       <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1">
@@ -1186,6 +1365,17 @@ export function YouTubePlayer({
         </div>
 
         <div className="flex flex-wrap shrink-0 items-center gap-2">
+          {onSaveToPlaylist && (
+            <button
+              type="button"
+              onClick={onSaveToPlaylist}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#181B22] px-3.5 text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#1E222B] whitespace-nowrap shrink-0"
+            >
+              <ListPlus className="h-3.5 w-3.5 text-[#E5484D]" />
+              Playlist
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleFavorite}
@@ -1402,6 +1592,7 @@ export function YouTubePlayer({
           </div>
         </div>
       </div>
+      </div>
     </div>
   );
-}
+});

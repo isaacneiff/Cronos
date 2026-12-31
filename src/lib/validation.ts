@@ -21,6 +21,8 @@ export const LIMITS = {
   queryMinLength: 1,
   queryMaxLength: 160,
   labelMaxLength: 80,
+  playlistNameMaxLength: 80,
+  playlistDescMaxLength: 240,
   maxSeconds: 864000,
 } as const;
 
@@ -148,6 +150,12 @@ export function makeSafeWatchId(uid: string, videoId: string): string {
 export function makeSafeCustomSkipId(uid: string, videoId: string, start: number, end: number): string {
   const prefix = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
   return `${prefix}_${videoId}_${Math.floor(start)}_${Math.floor(end)}_${Date.now().toString(36)}`;
+}
+
+export function makeSafePlaylistId(uid: string): string {
+  const prefix = uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36);
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_pl_${Date.now().toString(36)}_${rand}`;
 }
 
 export function parseTimeInput(input: string): number | null {

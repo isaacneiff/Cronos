@@ -81,12 +81,32 @@
     padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
   }
   .main-pb-mobile-audio {
-    padding-bottom: calc(9.25rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(9.5rem + env(safe-area-inset-bottom, 0px));
+  }
+  .mini-player-pos {
+    bottom: calc(3.85rem + env(safe-area-inset-bottom, 0px));
+  }
+  .toast-pos {
+    bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+  }
+  .toast-pos-mini {
+    bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
   }
   @media (min-width: 1024px) {
-    .main-pb-mobile,
-    .main-pb-mobile-audio {
+    .main-pb-mobile {
       padding-bottom: 2rem;
+    }
+    .main-pb-mobile-audio {
+      padding-bottom: 6.25rem;
+    }
+    .mini-player-pos {
+      bottom: 1rem;
+    }
+    .toast-pos {
+      bottom: 1.25rem;
+    }
+    .toast-pos-mini {
+      bottom: 5.5rem;
     }
   }
 }

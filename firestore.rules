@@ -161,6 +161,51 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPlaylist(data) {
+      return data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.description is string
+        && data.description.size() <= 240
+        && data.coverThumbnail is string
+        && data.coverThumbnail.size() <= 300
+        && (data.coverThumbnail == '' || data.coverThumbnail.matches('^https://.*$'))
+        && data.itemCount is number
+        && data.itemCount >= 0
+        && data.itemCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlaylistItem(data) {
+      return data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && isValidVideoId(data.videoId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 200
+        && data.channelName is string
+        && data.channelName.size() <= 120
+        && data.thumbnail is string
+        && data.thumbnail.size() <= 300
+        && data.thumbnail.matches('^https://.*$')
+        && data.duration is string
+        && data.duration.size() <= 20
+        && data.durationSeconds is number
+        && data.durationSeconds >= 0
+        && data.durationSeconds <= 864000
+        && data.position is number
+        && data.position >= 0
+        && data.position <= 1000000
+        && data.addedAt is timestamp;
+    }
+
     // -----------------------------------------------------------------------
     // /users/{userId} — User playback & skip preferences (no PII stored)
     // -----------------------------------------------------------------------
@@ -415,6 +460,137 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(skipId)
         && isOwner(existing().ownerId);
+    }
+
+    // -----------------------------------------------------------------------
+    // /playlists/{playlistId} — User custom playlists
+    // -----------------------------------------------------------------------
+    match /playlists/{playlistId} {
+      allow get: if isSignedIn()
+        && isValidId(playlistId)
+        && (
+          (resource == null && playlistId.matches('^' + request.auth.uid + '_.*$'))
+          || (resource != null && isOwner(existing().ownerId))
+        );
+
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(playlistId)
+        && incoming().keys().hasAll([
+          'ownerId',
+          'name',
+          'description',
+          'coverThumbnail',
+          'itemCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId',
+          'name',
+          'description',
+          'coverThumbnail',
+          'itemCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidPlaylist(incoming())
+        && incoming().itemCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(playlistId)
+        && isValidPlaylist(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: edit metadata (name / description)
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'description',
+            'updatedAt'
+          ])
+          // Action: sync cover / item count after item add/remove
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'coverThumbnail',
+            'itemCount',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(playlistId)
+        && isOwner(existing().ownerId);
+
+      // ---------------------------------------------------------------------
+      // /playlists/{playlistId}/items/{itemId} — Videos inside a playlist
+      // Master Gate verifies parent playlist ownership synchronously
+      // ---------------------------------------------------------------------
+      match /items/{itemId} {
+        allow get: if isSignedIn()
+          && isValidId(playlistId)
+          && isValidId(itemId)
+          && (
+            (resource == null && get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid)
+            || (resource != null && isOwner(existing().ownerId))
+          );
+
+        allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(playlistId)
+          && isValidId(itemId)
+          && incoming().keys().hasAll([
+            'ownerId',
+            'videoId',
+            'title',
+            'channelName',
+            'thumbnail',
+            'duration',
+            'durationSeconds',
+            'position',
+            'addedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId',
+            'videoId',
+            'title',
+            'channelName',
+            'thumbnail',
+            'duration',
+            'durationSeconds',
+            'position',
+            'addedAt'
+          ])
+          && isValidPlaylistItem(incoming())
+          && incoming().addedAt == request.time
+          && exists(/databases/$(database)/documents/playlists/$(playlistId))
+          && get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid;
+
+        allow update: if isSignedIn()
+          && isValidId(playlistId)
+          && isValidId(itemId)
+          && isValidPlaylistItem(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().videoId == existing().videoId
+          && incoming().addedAt == existing().addedAt
+          && exists(/databases/$(database)/documents/playlists/$(playlistId))
+          && get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid
+          // Action: reorder item position
+          && incoming().diff(existing()).affectedKeys().hasOnly(['position']);
+
+        allow delete: if isSignedIn()
+          && isValidId(playlistId)
+          && isValidId(itemId)
+          && isOwner(existing().ownerId)
+          && exists(/databases/$(database)/documents/playlists/$(playlistId))
+          && get(/databases/$(database)/documents/playlists/$(playlistId)).data.ownerId == request.auth.uid;
+      }
     }
   }
 }

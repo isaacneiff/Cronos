@@ -15,6 +15,8 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import type {
+  Playlist,
+  PlaylistItem,
   SearchHistoryItem,
   SkipCategory,
   SkipSegment,
@@ -28,6 +30,7 @@ import {
   clampString,
   LIMITS,
   makeSafeCustomSkipId,
+  makeSafePlaylistId,
   makeSafeSearchId,
   makeSafeWatchId,
   sanitizeNumber,
@@ -40,6 +43,7 @@ const LOCAL_KEYS = {
   watch: 'corto_watch_history_v1',
   search: 'corto_search_history_v1',
   customSkips: 'corto_custom_skips_v1',
+  playlists: 'corto_playlists_v1',
 } as const;
 
 function readLocal<T>(key: string, fallback: T): T {
@@ -127,6 +131,23 @@ export function saveLocalCustomSkips(videoId: string, segments: SkipSegment[]): 
   const all = readLocal<Record<string, SkipSegment[]>>(LOCAL_KEYS.customSkips, {});
   all[videoId] = segments.slice(0, 50);
   writeLocal(LOCAL_KEYS.customSkips, all);
+}
+
+export function loadLocalPlaylists(): Playlist[] {
+  const raw = readLocal<Playlist[]>(LOCAL_KEYS.playlists, []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((p) => ({
+      ...p,
+      items: Array.isArray(p.items)
+        ? [...p.items].sort((a, b) => a.position - b.position)
+        : [],
+    }))
+    .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+}
+
+export function saveLocalPlaylists(playlists: Playlist[]): void {
+  writeLocal(LOCAL_KEYS.playlists, playlists.slice(0, 50));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -578,5 +599,257 @@ export async function deleteCustomSkip(id: string): Promise<void> {
     await deleteDoc(doc(db, 'customSkips', id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Custom Playlists (Firestore /playlists + /playlists/{id}/items)            */
+/* -------------------------------------------------------------------------- */
+
+function sanitizeCoverThumbnail(candidate?: string): string {
+  const clean = (candidate || '').trim();
+  if (clean && LIMITS.thumbnailPattern.test(clean) && clean.length <= LIMITS.thumbnailMaxLength) {
+    return clean;
+  }
+  return '';
+}
+
+export async function fetchPlaylists(uid: string): Promise<Playlist[]> {
+  const path = 'playlists';
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerId', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: clampString(String(data.name || 'Playlist'), LIMITS.playlistNameMaxLength, 'Playlist'),
+        description: clampString(String(data.description || ''), LIMITS.playlistDescMaxLength, ''),
+        coverThumbnail: sanitizeCoverThumbnail(String(data.coverThumbnail || '')),
+        itemCount: sanitizeNumber(data.itemCount, 0, 500, 0),
+        createdAtMs: toMillis(data.createdAt),
+        updatedAtMs: toMillis(data.updatedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchPlaylistItems(
+  uid: string,
+  playlistId: string
+): Promise<PlaylistItem[]> {
+  const path = `playlists/${playlistId}/items`;
+  try {
+    const q = query(
+      collection(db, 'playlists', playlistId, 'items'),
+      where('ownerId', '==', uid),
+      orderBy('position', 'asc'),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const videoId = String(data.videoId || d.id);
+      return {
+        id: d.id,
+        videoId,
+        title: clampString(String(data.title || `Vídeo ${videoId}`), LIMITS.titleMaxLength, `Vídeo ${videoId}`),
+        channelName: clampString(String(data.channelName || 'Canal do YouTube'), LIMITS.channelMaxLength, 'Canal do YouTube'),
+        thumbnail: sanitizeThumbnailUrl(videoId, String(data.thumbnail || '')),
+        duration: clampString(String(data.duration || ''), LIMITS.durationMaxLength, ''),
+        durationSeconds: sanitizeNumber(data.durationSeconds, 0, LIMITS.maxSeconds, 0),
+        position: sanitizeNumber(data.position, 0, 1000000, 0),
+        addedAtMs: toMillis(data.addedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createPlaylistDoc(
+  uid: string,
+  name: string,
+  description: string
+): Promise<Playlist> {
+  const id = makeSafePlaylistId(uid);
+  const path = `playlists/${id}`;
+  const safeName = clampString(name, LIMITS.playlistNameMaxLength, 'Nova playlist');
+  const safeDesc = clampString(description, LIMITS.playlistDescMaxLength, '');
+  const now = Date.now();
+  try {
+    await setDoc(doc(db, 'playlists', id), {
+      ownerId: uid,
+      name: safeName,
+      description: safeDesc,
+      coverThumbnail: '',
+      itemCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id,
+      name: safeName,
+      description: safeDesc,
+      coverThumbnail: '',
+      itemCount: 0,
+      createdAtMs: now,
+      updatedAtMs: now,
+      items: [],
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePlaylistMetadataDoc(
+  playlistId: string,
+  name: string,
+  description: string
+): Promise<void> {
+  const path = `playlists/${playlistId}`;
+  const safeName = clampString(name, LIMITS.playlistNameMaxLength, 'Playlist');
+  const safeDesc = clampString(description, LIMITS.playlistDescMaxLength, '');
+  try {
+    await updateDoc(doc(db, 'playlists', playlistId), {
+      name: safeName,
+      description: safeDesc,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePlaylistDoc(uid: string, playlistId: string): Promise<void> {
+  const path = `playlists/${playlistId}`;
+  try {
+    const q = query(
+      collection(db, 'playlists', playlistId, 'items'),
+      where('ownerId', '==', uid),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, 'playlists', playlistId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function addVideoToPlaylistDoc(
+  uid: string,
+  playlist: Playlist,
+  video: VideoItem,
+  currentItems: PlaylistItem[]
+): Promise<{ item: PlaylistItem; nextCover: string; nextCount: number }> {
+  const itemId = video.videoId;
+  const path = `playlists/${playlist.id}/items/${itemId}`;
+  const safeTitle = clampString(video.title, LIMITS.titleMaxLength, `Vídeo ${video.videoId}`);
+  const safeChannel = clampString(video.channelName, LIMITS.channelMaxLength, 'Canal do YouTube');
+  const safeThumb = sanitizeThumbnailUrl(video.videoId, video.thumbnail);
+  const safeDuration = clampString(video.duration, LIMITS.durationMaxLength, '');
+  const safeDurSec = sanitizeNumber(video.durationSeconds, 0, LIMITS.maxSeconds, 0);
+  const existsAlready = currentItems.some((i) => i.videoId === video.videoId);
+  const maxPos = currentItems.reduce((acc, i) => Math.max(acc, i.position), -1);
+  const position = existsAlready
+    ? currentItems.find((i) => i.videoId === video.videoId)!.position
+    : Math.min(1000000, maxPos + 1);
+  const nextCount = existsAlready ? currentItems.length : Math.min(500, currentItems.length + 1);
+  const nextCover = playlist.coverThumbnail || safeThumb;
+
+  try {
+    const batch = writeBatch(db);
+    if (!existsAlready) {
+      batch.set(doc(db, 'playlists', playlist.id, 'items', itemId), {
+        ownerId: uid,
+        videoId: video.videoId,
+        title: safeTitle,
+        channelName: safeChannel,
+        thumbnail: safeThumb,
+        duration: safeDuration,
+        durationSeconds: safeDurSec,
+        position,
+        addedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'playlists', playlist.id), {
+        coverThumbnail: nextCover,
+        itemCount: nextCount,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    }
+    return {
+      item: {
+        id: itemId,
+        videoId: video.videoId,
+        title: safeTitle,
+        channelName: safeChannel,
+        thumbnail: safeThumb,
+        duration: safeDuration,
+        durationSeconds: safeDurSec,
+        position,
+        addedAtMs: Date.now(),
+      },
+      nextCover,
+      nextCount,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeVideoFromPlaylistDoc(
+  playlistId: string,
+  videoId: string,
+  remainingItems: PlaylistItem[]
+): Promise<{ nextCover: string; nextCount: number }> {
+  const path = `playlists/${playlistId}/items/${videoId}`;
+  const sorted = [...remainingItems].sort((a, b) => a.position - b.position);
+  const nextCover = sorted[0]?.thumbnail ? sanitizeCoverThumbnail(sorted[0].thumbnail) : '';
+  const nextCount = Math.min(500, sorted.length);
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'playlists', playlistId, 'items', videoId));
+    batch.update(doc(db, 'playlists', playlistId), {
+      coverThumbnail: nextCover,
+      itemCount: nextCount,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return { nextCover, nextCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function swapPlaylistItemPositionsDoc(
+  playlistId: string,
+  itemA: PlaylistItem,
+  itemB: PlaylistItem
+): Promise<void> {
+  const path = `playlists/${playlistId}/items`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'playlists', playlistId, 'items', itemA.id), {
+      position: itemB.position,
+    });
+    batch.update(doc(db, 'playlists', playlistId, 'items', itemB.id), {
+      position: itemA.position,
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
