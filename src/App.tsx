@@ -1860,26 +1860,18 @@ export default function App() {
 
   return (
     <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-[#0C0D10] text-[#F4F5F7]">
-      {/* Top Bar: pt-safe sits OUTSIDE the compact h-12/h-14 row so iPhone notch never bloats standalone mode */}
+      {/* Top Bar: pt-safe sits OUTSIDE header content so iPhone notch never overlaps; clean 2-row stack on mobile, single row on sm+ */}
       <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0C0D10]/95 pt-safe backdrop-blur-md">
-        <div className="flex h-12 items-center justify-between gap-1.5 px-2.5 sm:gap-3 sm:px-4 lg:h-14 lg:gap-6 lg:px-6">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-label="Abrir navegação"
-              className="hidden h-8 w-8 items-center justify-center rounded-lg text-[#969BA8] hover:bg-white/8 hover:text-white"
-            >
-              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-            </button>
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-x-2 gap-y-2 px-3 py-2 sm:h-14 sm:flex-nowrap sm:gap-4 sm:px-4 sm:py-0 lg:gap-6 lg:px-6">
+          <div className="order-1 flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setView('home')}
               aria-label="CronosMusic - Início"
-              className="flex items-center gap-1.5 whitespace-nowrap shrink-0 text-[#F4F5F7] transition-opacity hover:opacity-90"
+              className="flex items-center gap-2 whitespace-nowrap shrink-0 text-[#F4F5F7] transition-opacity hover:opacity-90"
             >
               <CronosLogo className="h-6 w-6 shrink-0 sm:h-7 sm:w-7" />
-              <span className="font-display text-[13px] font-bold tracking-tight max-[359px]:hidden sm:text-base">
+              <span className="font-display text-sm font-bold tracking-tight sm:text-base">
                 CronosMusic
               </span>
             </button>
@@ -1888,10 +1880,10 @@ export default function App() {
           <form
             ref={searchBoxRef}
             onSubmit={handleSearchSubmit}
-            className="relative flex min-w-0 flex-1 max-w-xl"
+            className="relative order-3 flex w-full min-w-0 sm:order-2 sm:flex-1 sm:max-w-xl"
           >
             <div className="relative flex min-w-0 flex-1 items-center">
-              <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[#666C7A] sm:h-4 sm:w-4 sm:left-3" />
+              <Search className="pointer-events-none absolute left-3 h-4 w-4 text-[#666C7A]" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -1911,7 +1903,7 @@ export default function App() {
                     ? 'Buscar filme grátis...'
                     : 'Buscar música, artista ou link...'
                 }
-                className="h-8 w-full min-w-0 rounded-lg border border-white/10 bg-[#13151A] pr-14 pl-8 text-[16px] text-[#F4F5F7] placeholder:text-[13px] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25 sm:h-9 sm:rounded-r-none sm:border-r-0 sm:pr-8 sm:pl-9 sm:text-sm sm:placeholder:text-sm"
+                className="h-9 w-full min-w-0 rounded-l-lg rounded-r-none border border-r-0 border-white/10 bg-[#13151A] pr-8 pl-9 text-[16px] text-[#F4F5F7] placeholder:text-[13px] placeholder:text-[#666C7A] outline-none transition-colors focus:border-white/25 sm:text-sm sm:placeholder:text-sm"
               />
               {searchInput && (
                 <button
@@ -1922,25 +1914,17 @@ export default function App() {
                     searchInputRef.current?.focus();
                   }}
                   aria-label="Limpar busca"
-                  className="absolute right-8 text-[#666C7A] hover:text-white sm:right-2"
+                  className="absolute right-2 flex h-6 w-6 items-center justify-center rounded-md text-[#666C7A] hover:text-white"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
-              <button
-                type="submit"
-                disabled={isSearching}
-                aria-label="Executar busca"
-                className="absolute right-1.5 flex h-6 w-6 items-center justify-center rounded-md bg-[#E5484D]/15 text-[#E5484D] transition-colors hover:bg-[#E5484D] hover:text-white sm:hidden"
-              >
-                <Search className="h-3 w-3" />
-              </button>
             </div>
             <button
               type="submit"
               disabled={isSearching}
               aria-label="Buscar"
-              className="hidden h-9 items-center justify-center rounded-r-lg border border-white/10 bg-[#181B22] px-3.5 text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#222631] disabled:opacity-60 sm:inline-flex whitespace-nowrap shrink-0"
+              className="inline-flex h-9 shrink-0 items-center justify-center rounded-r-lg border border-white/10 bg-[#181B22] px-3.5 text-xs font-medium text-[#F4F5F7] transition-colors hover:bg-[#222631] disabled:opacity-60 whitespace-nowrap"
             >
               Buscar
             </button>
@@ -2001,7 +1985,7 @@ export default function App() {
               )}
           </form>
 
-          <div className="flex items-center gap-1 shrink-0 sm:gap-2">
+          <div className="order-2 flex items-center gap-1.5 shrink-0 sm:order-3 sm:gap-2">
             <button
               type="button"
               onClick={() => setView('settings')}

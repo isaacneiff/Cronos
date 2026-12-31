@@ -107,11 +107,10 @@ export default defineConfig(() => {
             },
           ],
         },
-        devOptions: {
-          enabled: true,
-          type: 'module',
-        },
-      }),
+      devOptions: {
+        enabled: false,
+      },
+    }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -143,6 +142,8 @@ export default defineConfig(() => {
       },
     },
     server: {
+      // Allow AI Studio preview proxy hosts (ais-dev-* / ais-pre-*) in Vite 8
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
