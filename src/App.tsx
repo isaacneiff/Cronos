@@ -94,11 +94,13 @@ import { HomeView } from './components/HomeView';
 import { isPhoneOrTabletOS } from './lib/device';
 import { CronosLogo } from './components/CronosLogo';
 import {
-  buildQueryFromPreferenceChip,
+  buildHomeTasteChips,
+  buildQueriesForTasteChip,
   hasMusicPreferences,
   loadMusicPreferences,
   sanitizeMusicPreferences,
   saveMusicPreferences,
+  type HomeTasteChip,
 } from './lib/musicPrefs';
 
 const TOPIC_SHORTCUTS = [
@@ -139,14 +141,12 @@ export default function App() {
   const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>([]);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>([]);
 
+  const [dataReady, setDataReady] = useState(false);
+
   // Music-first personalized home state
   const [musicPrefs, setMusicPrefs] = useState<MusicPreferences>(() => loadMusicPreferences());
   const [homeRecs, setHomeRecs] = useState<VideoItem[]>([]);
-  const [activeTasteChip, setActiveTasteChip] = useState<{
-    type: 'genre' | 'artist';
-    value: string;
-    key: string;
-  } | null>(null);
+  const [activeTasteChip, setActiveTasteChip] = useState<HomeTasteChip | null>(null);
   const [isLoadingHomeRecs, setIsLoadingHomeRecs] = useState(false);
   const [homeRecsError, setHomeRecsError] = useState('');
   const homeRecsBootedRef = useRef(false);
@@ -229,6 +229,8 @@ export default function App() {
     let cancelled = false;
 
     async function hydrate() {
+      setDataReady(false);
+      homeRecsBootedRef.current = false;
       if (user) {
         try {
           const [prefs, watches, searches, cloudPlaylists] = await Promise.all([
@@ -305,6 +307,9 @@ export default function App() {
           map[p.id] = p.items || [];
         });
         setPlaylistItemsById(map);
+      }
+      if (!cancelled) {
+        setDataReady(true);
       }
     }
 
@@ -583,18 +588,67 @@ export default function App() {
   }, [performSearch]);
 
   const fetchHomeRecommendations = useCallback(
-    async (chip: { type: 'genre' | 'artist'; value: string; key: string }) => {
+    async (
+      chip: HomeTasteChip,
+      overridePrefs?: MusicPreferences,
+      overrideWatch?: WatchHistoryItem[],
+      overrideSearch?: SearchHistoryItem[]
+    ) => {
       setActiveTasteChip(chip);
       setIsLoadingHomeRecs(true);
       setHomeRecsError('');
       try {
-        const q = buildQueryFromPreferenceChip(chip);
-        const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
-        const data = (await res.json()) as { videos?: VideoItem[]; error?: string };
-        if (!res.ok || !Array.isArray(data.videos)) {
-          throw new Error(data.error || 'Erro ao buscar músicas para sua preferência.');
+        const queries = buildQueriesForTasteChip(
+          chip,
+          overridePrefs || musicPrefs,
+          overrideWatch || watchHistory,
+          overrideSearch || searchHistory
+        );
+        if (queries.length === 0) {
+          setHomeRecs([]);
+          return;
         }
-        setHomeRecs(data.videos.slice(0, 12));
+
+        const settled = await Promise.allSettled(
+          queries.map(async (q) => {
+            const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
+            const data = (await res.json()) as { videos?: VideoItem[]; error?: string };
+            if (!res.ok || !Array.isArray(data.videos)) {
+              throw new Error(data.error || 'Erro ao buscar recomendações.');
+            }
+            return data.videos;
+          })
+        );
+
+        const buckets: VideoItem[][] = [];
+        let lastErr = '';
+        for (const item of settled) {
+          if (item.status === 'fulfilled') {
+            buckets.push(item.value);
+          } else if (item.reason instanceof Error) {
+            lastErr = item.reason.message;
+          }
+        }
+
+        if (buckets.length === 0) {
+          throw new Error(lastErr || 'Erro ao buscar músicas para sua preferência.');
+        }
+
+        // Round-robin interleave and deduplicate so blended filters stay varied
+        const merged: VideoItem[] = [];
+        const seen = new Set<string>();
+        const maxLen = buckets.reduce((m, b) => Math.max(m, b.length), 0);
+        for (let idx = 0; idx < maxLen && merged.length < 16; idx++) {
+          for (const bucket of buckets) {
+            const v = bucket[idx];
+            if (v && !seen.has(v.videoId)) {
+              seen.add(v.videoId);
+              merged.push(v);
+              if (merged.length >= 16) break;
+            }
+          }
+        }
+        setHomeRecs(merged);
       } catch (err) {
         setHomeRecsError(
           err instanceof Error
@@ -606,24 +660,20 @@ export default function App() {
         setIsLoadingHomeRecs(false);
       }
     },
-    []
+    [musicPrefs, watchHistory, searchHistory]
   );
 
-  // Only load personalized tracks automatically if the user has ALREADY saved preferences
+  // Load smart personalized Home tracks automatically once dataReady if user has saved preferences OR YouTube history
   useEffect(() => {
-    if (homeRecsBootedRef.current) return;
-    if (!hasMusicPreferences(musicPrefs)) return;
+    if (!dataReady || homeRecsBootedRef.current) return;
+    const hasHistory = watchHistory.length > 0 || searchHistory.length > 0;
+    if (!hasMusicPreferences(musicPrefs) && !hasHistory) return;
     homeRecsBootedRef.current = true;
-    const firstChip =
-      musicPrefs.genres.length > 0
-        ? { type: 'genre' as const, value: musicPrefs.genres[0], key: `genre:${musicPrefs.genres[0]}` }
-        : {
-            type: 'artist' as const,
-            value: musicPrefs.artists[0],
-            key: `artist:${musicPrefs.artists[0].toLowerCase()}`,
-          };
-    fetchHomeRecommendations(firstChip);
-  }, [musicPrefs, fetchHomeRecommendations]);
+    const chips = buildHomeTasteChips(musicPrefs, watchHistory, searchHistory);
+    if (chips.length > 0) {
+      fetchHomeRecommendations(chips[0], musicPrefs, watchHistory, searchHistory);
+    }
+  }, [dataReady, musicPrefs, watchHistory, searchHistory, fetchHomeRecommendations]);
 
   const handleSaveMusicPrefs = useCallback(
     (next: MusicPreferences) => {
@@ -644,25 +694,16 @@ export default function App() {
         }
         return merged;
       });
-      const firstChip =
-        saved.genres.length > 0
-          ? { type: 'genre' as const, value: saved.genres[0], key: `genre:${saved.genres[0]}` }
-          : saved.artists.length > 0
-            ? {
-                type: 'artist' as const,
-                value: saved.artists[0],
-                key: `artist:${saved.artists[0].toLowerCase()}`,
-              }
-            : null;
-      if (firstChip) {
-        fetchHomeRecommendations(firstChip);
+      const chips = buildHomeTasteChips(saved, watchHistory, searchHistory);
+      if (chips.length > 0) {
+        fetchHomeRecommendations(chips[0], saved, watchHistory, searchHistory);
       } else {
         setHomeRecs([]);
         setActiveTasteChip(null);
       }
       showToast('Preferências musicais salvas.');
     },
-    [user, fetchHomeRecommendations, showToast]
+    [user, watchHistory, searchHistory, fetchHomeRecommendations, showToast]
   );
 
   const searchMovies = useCallback(async (queryText: string) => {
@@ -1875,6 +1916,7 @@ export default function App() {
               musicPrefs={musicPrefs}
               playlists={playlists}
               watchHistory={watchHistory}
+              searchHistory={searchHistory}
               recommendations={homeRecs}
               activeTasteKey={activeTasteChip?.key || ''}
               isLoadingRecommendations={isLoadingHomeRecs}

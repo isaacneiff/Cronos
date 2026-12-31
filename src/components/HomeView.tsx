@@ -4,32 +4,40 @@ import {
   Compass,
   Film,
   Headphones,
+  History,
   ListMusic,
   ListPlus,
   Music,
   Play,
   Plus,
   RefreshCw,
+  Search,
   Shuffle,
   SlidersHorizontal,
+  Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import type {
   MusicPreferences,
   Playlist,
+  SearchHistoryItem,
   VideoItem,
   WatchHistoryItem,
 } from '../types';
 import {
-  getGenreOption,
+  buildHomeTasteChips,
+  deriveYouTubeInsights,
   hasMusicPreferences,
   MUSIC_GENRE_OPTIONS,
+  type HomeTasteChip,
 } from '../lib/musicPrefs';
 
 interface HomeViewProps {
   musicPrefs: MusicPreferences;
   playlists: Playlist[];
   watchHistory: WatchHistoryItem[];
+  searchHistory: SearchHistoryItem[];
   recommendations: VideoItem[];
   activeTasteKey: string;
   isLoadingRecommendations: boolean;
@@ -37,7 +45,7 @@ interface HomeViewProps {
   isMobileOS: boolean;
   activeVideoId?: string;
   onSaveMusicPrefs: (prefs: MusicPreferences) => void;
-  onSelectTasteChip: (chip: { type: 'genre' | 'artist'; value: string; key: string }) => void;
+  onSelectTasteChip: (chip: HomeTasteChip) => void;
   onRefreshRecommendations: () => void;
   onPlayVideo: (video: VideoItem, folder?: string) => void;
   onSaveToPlaylist: (video: VideoItem) => void;
@@ -45,13 +53,6 @@ interface HomeViewProps {
   onPlayPlaylist: (playlist: Playlist, shuffle: boolean) => void;
   onCreatePlaylistQuick: () => void;
   onNavigate: (view: 'explore' | 'movies' | 'audio') => void;
-}
-
-interface TasteChip {
-  type: 'genre' | 'artist';
-  value: string;
-  label: string;
-  key: string;
 }
 
 function getGreeting(): string {
@@ -101,6 +102,7 @@ export function HomeView({
   musicPrefs,
   playlists,
   watchHistory,
+  searchHistory,
   recommendations,
   activeTasteKey,
   isLoadingRecommendations,
@@ -118,7 +120,9 @@ export function HomeView({
   onNavigate,
 }: HomeViewProps) {
   const configured = hasMusicPreferences(musicPrefs);
+  const hasHistory = watchHistory.length > 0 || searchHistory.length > 0;
   const onboardingComplete = musicPrefs.onboardingDone || configured;
+
   const [editingPrefs, setEditingPrefs] = useState(!onboardingComplete);
   const [draftGenres, setDraftGenres] = useState<string[]>(musicPrefs.genres);
   const [draftArtists, setDraftArtists] = useState<string[]>(musicPrefs.artists);
@@ -135,24 +139,25 @@ export function HomeView({
     }
   }, [onboardingComplete]);
 
-  const tasteChips = useMemo<TasteChip[]>(() => {
-    const chips: TasteChip[] = [];
-    for (const id of musicPrefs.genres) {
-      const meta = getGenreOption(id);
-      if (meta) {
-        chips.push({ type: 'genre', value: id, label: meta.label, key: `genre:${id}` });
-      }
-    }
-    for (const artist of musicPrefs.artists) {
-      chips.push({
-        type: 'artist',
-        value: artist,
-        label: artist,
-        key: `artist:${artist.toLowerCase()}`,
-      });
-    }
-    return chips;
-  }, [musicPrefs]);
+  const insights = useMemo(
+    () => deriveYouTubeInsights(watchHistory, searchHistory),
+    [watchHistory, searchHistory]
+  );
+
+  const tasteChips = useMemo<HomeTasteChip[]>(
+    () => buildHomeTasteChips(musicPrefs, watchHistory, searchHistory),
+    [musicPrefs, watchHistory, searchHistory]
+  );
+
+  const activeChip = useMemo(
+    () => tasteChips.find((c) => c.key === activeTasteKey) || tasteChips[0] || null,
+    [tasteChips, activeTasteKey]
+  );
+
+  const suggestedGenreSet = useMemo(
+    () => new Set(insights.suggestedGenreIds),
+    [insights.suggestedGenreIds]
+  );
 
   // Prioritize tracks saved under 'Música' folder, followed by recent history
   const recentTracks = useMemo(() => {
@@ -163,8 +168,20 @@ export function HomeView({
 
   const toggleDraftGenre = (id: string) => {
     setDraftGenres((prev) =>
-      prev.includes(id) ? prev.filter((g) => g !== id) : prev.length < 10 ? [...prev, id] : prev
+      prev.includes(id) ? prev.filter((g) => g !== id) : prev.length < 12 ? [...prev, id] : prev
     );
+  };
+
+  const toggleDraftArtist = (name: string) => {
+    const clean = name.trim().slice(0, 50);
+    if (!clean) return;
+    setDraftArtists((prev) => {
+      const exists = prev.some((a) => a.toLowerCase() === clean.toLowerCase());
+      if (exists) {
+        return prev.filter((a) => a.toLowerCase() !== clean.toLowerCase());
+      }
+      return prev.length < 16 ? [...prev, clean] : prev;
+    });
   };
 
   const handleAddArtist = (e: React.FormEvent) => {
@@ -173,24 +190,36 @@ export function HomeView({
     if (!clean) return;
     setDraftArtists((prev) => {
       if (prev.some((a) => a.toLowerCase() === clean.toLowerCase())) return prev;
-      return [...prev, clean].slice(0, 12);
+      return [...prev, clean].slice(0, 16);
     });
     setArtistInput('');
   };
 
-  const handleRemoveArtist = (artist: string) => {
-    setDraftArtists((prev) => prev.filter((a) => a !== artist));
+  const handleApplyHistoryArtists = () => {
+    const nextArtists = [...draftArtists];
+    for (const hist of insights.topArtists) {
+      if (nextArtists.length >= 16) break;
+      if (!nextArtists.some((a) => a.toLowerCase() === hist.name.toLowerCase())) {
+        nextArtists.push(hist.name);
+      }
+    }
+    const nextGenres = [...draftGenres];
+    for (const gId of insights.suggestedGenreIds) {
+      if (nextGenres.length >= 12) break;
+      if (!nextGenres.includes(gId)) nextGenres.push(gId);
+    }
+    setDraftArtists(nextArtists);
+    setDraftGenres(nextGenres);
   };
 
   const handleSavePreferences = () => {
-    // Capture pending artist typed into input even if user forgot to press Adicionar
     const pendingArtist = artistInput.trim().slice(0, 50);
     const nextArtists =
       pendingArtist && !draftArtists.some((a) => a.toLowerCase() === pendingArtist.toLowerCase())
-        ? [...draftArtists, pendingArtist].slice(0, 12)
+        ? [...draftArtists, pendingArtist].slice(0, 16)
         : draftArtists;
 
-    if (draftGenres.length === 0 && nextArtists.length === 0) return;
+    if (draftGenres.length === 0 && nextArtists.length === 0 && !hasHistory) return;
 
     const saved: MusicPreferences = {
       genres: draftGenres,
@@ -203,7 +232,17 @@ export function HomeView({
     onSaveMusicPrefs(saved);
   };
 
-  const canSaveDraft = draftGenres.length > 0 || draftArtists.length > 0 || artistInput.trim().length > 0;
+  const canSaveDraft =
+    draftGenres.length > 0 || draftArtists.length > 0 || artistInput.trim().length > 0 || hasHistory;
+  const showRecommendationsSection = configured || hasHistory;
+
+  const chipIcon = (type: HomeTasteChip['type']) => {
+    if (type === 'mix') return <Sparkles className="h-3.5 w-3.5 shrink-0" />;
+    if (type === 'played') return <History className="h-3.5 w-3.5 shrink-0" />;
+    if (type === 'yt-related') return <Compass className="h-3.5 w-3.5 shrink-0" />;
+    if (type === 'yt-search') return <Search className="h-3 w-3 shrink-0 opacity-75" />;
+    return null;
+  };
 
   return (
     <div className="mx-auto w-full max-w-[1400px] space-y-8 pb-4">
@@ -214,14 +253,14 @@ export function HomeView({
             {getGreeting()}
           </h1>
           <p className="mt-1 text-sm text-[#969BA8]">
-            {configured
-              ? 'Músicas escolhidas a partir do seu gosto, sem pesquisa automática.'
+            {showRecommendationsSection
+              ? 'Filtrado pelos seus gostos, artistas ouvidos e conteúdos do seu YouTube.'
               : 'Defina seus estilos e artistas favoritos para montar sua tela inicial.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {configured && (
+          {onboardingComplete && (
             <button
               type="button"
               onClick={() => {
@@ -255,10 +294,10 @@ export function HomeView({
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-semibold text-[#F4F5F7] sm:text-lg">
-                {configured ? 'Atualize seus gostos musicais' : 'O que você gosta de ouvir?'}
+                {configured ? 'Atualize seus gostos e filtros' : 'O que você gosta de ouvir?'}
               </h2>
               <p className="mt-0.5 text-xs text-[#969BA8]">
-                Escolha seus estilos ou adicione artistas. A tela inicial carrega apenas o que você selecionar.
+                Escolha estilos, artistas favoritos ou aproveite o que você já escuta e pesquisa por aqui.
               </p>
             </div>
             <span className="font-mono text-xs text-[#666C7A] tabular-nums">
@@ -271,10 +310,18 @@ export function HomeView({
 
           {/* Genre Selection Grid */}
           <div className="mt-5">
-            <p className="mb-2.5 text-xs font-medium text-[#D1D5DB]">Estilos musicais</p>
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-[#D1D5DB]">Estilos musicais</p>
+              {insights.suggestedGenreIds.length > 0 && (
+                <span className="text-[11px] text-[#969BA8]">
+                  Destaque sutil indica estilos presentes no seu histórico
+                </span>
+              )}
+            </div>
             <div className="flex flex-wrap gap-2">
               {MUSIC_GENRE_OPTIONS.map((genre) => {
                 const selected = draftGenres.includes(genre.id);
+                const fromHistory = suggestedGenreSet.has(genre.id);
                 return (
                   <button
                     key={genre.id}
@@ -284,7 +331,9 @@ export function HomeView({
                     className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[38px] ${
                       selected
                         ? 'bg-[#E5484D] text-white'
-                        : 'bg-[#181B22] text-[#D1D5DB] hover:bg-[#222631] hover:text-white'
+                        : fromHistory
+                          ? 'border border-[#E5484D]/40 bg-[#181B22] text-[#F4F5F7] hover:bg-[#222631]'
+                          : 'bg-[#181B22] text-[#D1D5DB] hover:bg-[#222631] hover:text-white'
                     }`}
                   >
                     {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
@@ -295,11 +344,23 @@ export function HomeView({
             </div>
           </div>
 
-          {/* Optional Favorite Artists */}
+          {/* Favorite Artists + Auto-suggested from Watched YouTube History */}
           <div className="mt-6">
-            <p className="mb-2 text-xs font-medium text-[#D1D5DB]">
-              Artistas ou bandas favoritas (opcional)
-            </p>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-[#D1D5DB]">
+                Artistas, bandas ou canais favoritos
+              </p>
+              {(insights.topArtists.length > 0 || insights.suggestedGenreIds.length > 0) && (
+                <button
+                  type="button"
+                  onClick={handleApplyHistoryArtists}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#E5484D] hover:underline"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  Usar o que já ouço no YouTube
+                </button>
+              )}
+            </div>
             <form onSubmit={handleAddArtist} className="flex max-w-md gap-2">
               <input
                 type="text"
@@ -324,8 +385,8 @@ export function HomeView({
                   <button
                     key={artist}
                     type="button"
-                    onClick={() => handleRemoveArtist(artist)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-[#181B22] px-3 text-xs font-medium text-[#F4F5F7] transition-colors hover:border-[#E5484D]/50 hover:text-[#FF8085] whitespace-nowrap shrink-0"
+                    onClick={() => toggleDraftArtist(artist)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#181B22] px-3 text-xs font-medium text-[#F4F5F7] transition-colors hover:border-[#E5484D]/50 hover:text-[#FF8085] whitespace-nowrap shrink-0"
                     title={`Remover ${artist}`}
                   >
                     <span>{artist}</span>
@@ -334,10 +395,85 @@ export function HomeView({
                 ))}
               </div>
             )}
+
+            {/* Quick picks from YouTube channels/artists already watched */}
+            {insights.topArtists.length > 0 && (
+              <div className="mt-4 border-t border-white/8 pt-4">
+                <p className="mb-2 text-[11px] font-medium text-[#969BA8]">
+                  Artistas e canais que você já escuta aqui
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {insights.topArtists.slice(0, 8).map((item) => {
+                    const selected = draftArtists.some(
+                      (a) => a.toLowerCase() === item.name.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={item.name}
+                        type="button"
+                        onClick={() => toggleDraftArtist(item.name)}
+                        className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs transition-colors whitespace-nowrap shrink-0 ${
+                          selected
+                            ? 'bg-[#E5484D]/20 text-[#FF999C] ring-1 ring-[#E5484D]/40'
+                            : 'bg-[#181B22] text-[#D1D5DB] hover:bg-[#222631] hover:text-white'
+                        }`}
+                      >
+                        {selected ? (
+                          <Check className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Plus className="h-3 w-3 shrink-0 text-[#969BA8]" />
+                        )}
+                        <span>{item.name}</span>
+                        {item.plays > 1 && (
+                          <span className="font-mono text-[10px] opacity-65 tabular-nums">
+                            {item.plays}x
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Quick picks from user's YouTube searches */}
+            {insights.topSearchTopics.length > 0 && (
+              <div className="mt-4 border-t border-white/8 pt-4">
+                <p className="mb-2 text-[11px] font-medium text-[#969BA8]">
+                  Temas que você costuma buscar no YouTube
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {insights.topSearchTopics.slice(0, 6).map((topic) => {
+                    const selected = draftArtists.some(
+                      (a) => a.toLowerCase() === topic.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={topic}
+                        type="button"
+                        onClick={() => toggleDraftArtist(topic)}
+                        className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-xs transition-colors whitespace-nowrap shrink-0 ${
+                          selected
+                            ? 'bg-[#E5484D]/20 text-[#FF999C] ring-1 ring-[#E5484D]/40'
+                            : 'bg-[#181B22] text-[#969BA8] hover:bg-[#222631] hover:text-white'
+                        }`}
+                      >
+                        {selected ? (
+                          <Check className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Search className="h-3 w-3 shrink-0 opacity-70" />
+                        )}
+                        <span>{topic}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="mt-6 flex flex-wrap items-center justify-end gap-2 border-t border-white/8 pt-4">
-            {configured && (
+            {onboardingComplete && (
               <button
                 type="button"
                 onClick={() => setEditingPrefs(false)}
@@ -353,19 +489,22 @@ export function HomeView({
               className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-[#E5484D] px-5 text-xs font-medium text-white transition-colors hover:bg-[#EF5A5F] disabled:opacity-40 whitespace-nowrap shrink-0 sm:min-h-[38px]"
             >
               <Check className="h-3.5 w-3.5" />
-              Salvar e carregar músicas
+              Salvar e atualizar início
             </button>
           </div>
         </section>
       )}
 
-      {/* Personalized Music Recommendations (strictly driven by user-saved preferences) */}
-      {configured && (
-        <section aria-label="Músicas para você">
+      {/* Personalized Music & Related YouTube Feed */}
+      {showRecommendationsSection && (
+        <section aria-label="Para você">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <h2 className="font-display text-lg font-semibold text-[#F4F5F7]">
-              Músicas para você
-            </h2>
+            <div className="min-w-0">
+              <h2 className="font-display text-lg font-semibold text-[#F4F5F7]">Para você</h2>
+              {activeChip?.hint && (
+                <p className="mt-0.5 truncate text-xs text-[#969BA8]">{activeChip.hint}</p>
+              )}
+            </div>
             <button
               type="button"
               onClick={onRefreshRecommendations}
@@ -379,36 +518,113 @@ export function HomeView({
             </button>
           </div>
 
-          {/* Interactive Taste Filter Tabs */}
+          {/* Enhanced Interactive Taste & History Filter Bar */}
           <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1">
             {tasteChips.map((chip) => {
-              const isActive = activeTasteKey === chip.key;
+              const isActive = activeChip?.key === chip.key;
               return (
                 <button
                   key={chip.key}
                   type="button"
                   onClick={() => onSelectTasteChip(chip)}
-                  className={`min-h-[40px] rounded-lg px-3.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[34px] ${
+                  aria-pressed={isActive}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[34px] ${
                     isActive
                       ? 'bg-[#F4F5F7] text-[#0C0D10]'
                       : 'bg-[#181B22] text-[#969BA8] hover:bg-[#222631] hover:text-white'
                   }`}
                 >
-                  {chip.label}
+                  {chipIcon(chip.type)}
+                  <span>{chip.label}</span>
                 </button>
               );
             })}
           </div>
+
+          {/* Instant Replay Strip when "Já escutadas" Filter is Active */}
+          {activeChip?.type === 'played' && insights.mostListenedTracks.length > 0 && (
+            <div className="mt-4 rounded-xl border border-white/8 bg-[#13151A] p-3.5 sm:p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[#F4F5F7]">
+                  Mais escutadas e favoritas no seu histórico
+                </p>
+                <span className="font-mono text-[11px] text-[#666C7A] tabular-nums">
+                  {insights.mostListenedTracks.length} {insights.mostListenedTracks.length === 1 ? 'faixa' : 'faixas'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {insights.mostListenedTracks.slice(0, 6).map((item) => {
+                  const video: VideoItem = {
+                    videoId: item.videoId,
+                    title: item.title,
+                    channelName: item.channelName,
+                    thumbnail: item.thumbnail,
+                    duration: item.duration,
+                    durationSeconds: item.durationSeconds,
+                    views: '',
+                    publishedTime: '',
+                  };
+                  const isCurrent = activeVideoId === item.videoId;
+                  return (
+                    <div
+                      key={item.id}
+                      className={`flex items-center gap-2.5 rounded-lg bg-[#0C0D10]/70 p-2 transition-colors hover:bg-[#181B22] ${
+                        isCurrent ? 'ring-1 ring-[#E5484D]/60' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onPlayVideo(video, item.folder || 'Música')}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        <div className="relative h-11 w-16 shrink-0 overflow-hidden rounded bg-[#181B22]">
+                          <TrackThumbnail
+                            src={item.thumbnail}
+                            alt={item.title}
+                            className="h-full w-full object-cover"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-medium text-[#F4F5F7]">
+                            {item.title}
+                          </p>
+                          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[#969BA8]">
+                            {item.favorite && (
+                              <Star className="h-3 w-3 shrink-0 text-amber-400" fill="currentColor" />
+                            )}
+                            <span className="truncate">{item.channelName}</span>
+                            {item.watchCount > 1 && (
+                              <span className="shrink-0 font-mono text-[10px] text-[#666C7A] tabular-nums">
+                                · {item.watchCount}x
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSaveToPlaylist(video)}
+                        aria-label={`Salvar "${item.title}" na playlist`}
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#969BA8] hover:bg-white/8 hover:text-white"
+                      >
+                        <ListPlus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Prompt user to tap one if nothing loaded yet */}
           {!isLoadingRecommendations && !recommendationsError && recommendations.length === 0 && (
             <div className="mt-4 rounded-xl border border-white/8 bg-[#13151A] px-4 py-8 text-center">
               <Music className="mx-auto h-7 w-7 text-[#666C7A]" />
               <p className="mt-2.5 text-sm font-medium text-[#D1D5DB]">
-                Toque em um estilo ou artista acima
+                Toque em um filtro acima para carregar músicas e vídeos
               </p>
               <p className="mt-1 text-xs text-[#666C7A]">
-                As faixas serão carregadas somente para a preferência que você escolher.
+                Escolha entre Tudo para você, Já escutadas, Relacionados ao seu YT, estilos ou artistas.
               </p>
             </div>
           )}
@@ -440,67 +656,74 @@ export function HomeView({
             </div>
           )}
 
-          {/* Music Track Grid */}
+          {/* Music & Related YouTube Grid */}
           {!isLoadingRecommendations && !recommendationsError && recommendations.length > 0 && (
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {recommendations.map((track) => {
-                const isCurrent = activeVideoId === track.videoId;
-                return (
-                  <article
-                    key={track.videoId}
-                    className={`group flex flex-col rounded-xl bg-[#13151A] p-2.5 transition-colors hover:bg-[#181B22] ${
-                      isCurrent ? 'ring-1 ring-[#E5484D]/60' : ''
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onPlayVideo(track, 'Música')}
-                      className="relative aspect-video w-full overflow-hidden rounded-lg bg-[#0C0D10] text-left"
+            <>
+              {activeChip?.type === 'played' && (
+                <h3 className="mt-5 font-display text-xs font-semibold tracking-wide text-[#969BA8] uppercase">
+                  Relacionadas ao que você já ouviu
+                </h3>
+              )}
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {recommendations.map((track) => {
+                  const isCurrent = activeVideoId === track.videoId;
+                  return (
+                    <article
+                      key={track.videoId}
+                      className={`group flex flex-col rounded-xl bg-[#13151A] p-2.5 transition-colors hover:bg-[#181B22] ${
+                        isCurrent ? 'ring-1 ring-[#E5484D]/60' : ''
+                      }`}
                     >
-                      <TrackThumbnail
-                        src={track.thumbnail}
-                        alt={track.title}
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
-                      <span className="absolute right-2 bottom-2 flex h-9 w-9 items-center justify-center rounded-full bg-[#E5484D] text-white shadow-lg transition-transform duration-200 group-hover:scale-105">
-                        <Play className="ml-0.5 h-4 w-4" fill="currentColor" />
-                      </span>
-                      {track.duration && (
-                        <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums">
-                          {track.duration}
-                        </span>
-                      )}
-                    </button>
-
-                    <div className="mt-2.5 flex items-start justify-between gap-2 px-0.5">
                       <button
                         type="button"
                         onClick={() => onPlayVideo(track, 'Música')}
-                        className="min-w-0 flex-1 text-left"
+                        className="relative aspect-video w-full overflow-hidden rounded-lg bg-[#0C0D10] text-left"
                       >
-                        <h3 className="line-clamp-2 text-sm font-medium leading-snug text-[#F4F5F7]">
-                          {track.title}
-                        </h3>
-                        <p className="mt-1 truncate text-xs text-[#969BA8]">
-                          {track.channelName}
-                          {track.views ? ` · ${track.views}` : ''}
-                        </p>
+                        <TrackThumbnail
+                          src={track.thumbnail}
+                          alt={track.title}
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+                        <span className="absolute right-2 bottom-2 flex h-9 w-9 items-center justify-center rounded-full bg-[#E5484D] text-white shadow-lg transition-transform duration-200 group-hover:scale-105">
+                          <Play className="ml-0.5 h-4 w-4" fill="currentColor" />
+                        </span>
+                        {track.duration && (
+                          <span className="absolute bottom-2 left-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums">
+                            {track.duration}
+                          </span>
+                        )}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onSaveToPlaylist(track)}
-                        aria-label={`Salvar "${track.title}" na playlist`}
-                        title="Salvar na playlist"
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#969BA8] transition-colors hover:bg-white/8 hover:text-white"
-                      >
-                        <ListPlus className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+
+                      <div className="mt-2.5 flex items-start justify-between gap-2 px-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onPlayVideo(track, 'Música')}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <h3 className="line-clamp-2 text-sm font-medium leading-snug text-[#F4F5F7]">
+                            {track.title}
+                          </h3>
+                          <p className="mt-1 truncate text-xs text-[#969BA8]">
+                            {track.channelName}
+                            {track.views ? ` · ${track.views}` : ''}
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSaveToPlaylist(track)}
+                          aria-label={`Salvar "${track.title}" na playlist`}
+                          title="Salvar na playlist"
+                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#969BA8] transition-colors hover:bg-white/8 hover:text-white"
+                        >
+                          <ListPlus className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </>
           )}
         </section>
       )}
