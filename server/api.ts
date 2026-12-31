@@ -1,4 +1,6 @@
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
+const CONTINUATION_TOKEN_REGEX = /^[a-zA-Z0-9_=%+/:,-]{16,2048}$/;
+const INNERTUBE_KEY_REGEX = /^[a-zA-Z0-9_-]{20,80}$/;
 const ALLOWED_CATEGORIES = new Set([
   'sponsor',
   'selfpromo',
@@ -48,6 +50,29 @@ interface SearchPagePayload {
 const searchCache = new Map<string, { expires: number; data: SearchPagePayload }>();
 const suggestCache = new Map<string, { expires: number; data: string[] }>();
 const sponsorCache = new Map<string, { expires: number; data: SkipSegment[] }>();
+
+function setBoundedCache<T>(
+  cache: Map<string, { expires: number; data: T }>,
+  key: string,
+  data: T,
+  ttlMs: number,
+  maxEntries = 250
+): void {
+  const now = Date.now();
+  if (cache.size >= maxEntries) {
+    for (const [k, entry] of cache) {
+      if (entry.expires <= now) {
+        cache.delete(k);
+      }
+    }
+    while (cache.size >= maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (!oldestKey) break;
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, { expires: now + ttlMs, data });
+}
 
 interface LyricLine {
   time: number | null;
@@ -354,7 +379,7 @@ async function getInnerTubeApiKey(): Promise<string> {
   if (!response.ok) throw new Error(`YouTube home HTTP ${response.status}`);
   const html = await response.text();
   const key = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
-  if (!key) throw new Error('Missing INNERTUBE_API_KEY');
+  if (!key || !INNERTUBE_KEY_REGEX.test(key)) throw new Error('Missing INNERTUBE_API_KEY');
   cachedInnerTubeKey = { key, expires: Date.now() + 60 * 60 * 1000 };
   return key;
 }
@@ -413,7 +438,7 @@ async function searchYouTubeHtml(
   }
   const html = await response.text();
   const keyMatch = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
-  if (keyMatch) {
+  if (keyMatch && INNERTUBE_KEY_REGEX.test(keyMatch)) {
     cachedInnerTubeKey = { key: keyMatch, expires: Date.now() + 60 * 60 * 1000 };
   }
 
@@ -538,7 +563,7 @@ async function fetchSponsorBlockSegments(videoId: string): Promise<SkipSegment[]
     });
 
     if (response.status === 404) {
-      sponsorCache.set(videoId, { expires: Date.now() + 5 * 60 * 1000, data: [] });
+      setBoundedCache(sponsorCache, videoId, [], 5 * 60 * 1000);
       return [];
     }
     if (!response.ok) {
@@ -569,7 +594,7 @@ async function fetchSponsorBlockSegments(videoId: string): Promise<SkipSegment[]
     }
 
     segments.sort((a, b) => a.startTime - b.startTime);
-    sponsorCache.set(videoId, { expires: Date.now() + 10 * 60 * 1000, data: segments });
+    setBoundedCache(sponsorCache, videoId, segments, 10 * 60 * 1000);
     return segments;
   } catch {
     return [];
@@ -895,14 +920,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     }
 
     const result = await fetchTrackLyrics(rawTitle, rawArtist, durationSec, manualQuery);
-    if (lyricsCache.size > 200) {
-      const oldestKey = lyricsCache.keys().next().value;
-      if (oldestKey) lyricsCache.delete(oldestKey);
-    }
-    lyricsCache.set(cacheKey, {
-      expires: Date.now() + (result.found ? 30 : 5) * 60 * 1000,
-      data: result,
-    });
+    setBoundedCache(lyricsCache, cacheKey, result, (result.found ? 30 : 5) * 60 * 1000, 200);
 
     return jsonResponse(result, 200, 'public, max-age=600, s-maxage=1800');
   }
@@ -929,7 +947,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
               .map((s) => s.trim().slice(0, 100))
               .slice(0, 8)
           : [];
-      suggestCache.set(cacheKey, { expires: Date.now() + 5 * 60 * 1000, data: list });
+      setBoundedCache(suggestCache, cacheKey, list, 5 * 60 * 1000);
       return jsonResponse({ query: rawQuery, suggestions: list }, 200, 'public, max-age=300');
     } catch {
       return jsonResponse({ query: rawQuery, suggestions: [] }, 200);
@@ -945,7 +963,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         : 'relevant';
 
     if (token) {
-      if (token.length < 16 || token.length > 2048) {
+      if (!CONTINUATION_TOKEN_REGEX.test(token)) {
         return jsonResponse({ error: 'Token de paginação inválido.', videos: [], nextToken: '' }, 400);
       }
       const tokenCacheKey = `tok::${token}`;
@@ -961,7 +979,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           source: 'youtube',
         };
         if (payload.videos.length > 0) {
-          searchCache.set(tokenCacheKey, { expires: Date.now() + 5 * 60 * 1000, data: payload });
+          setBoundedCache(searchCache, tokenCacheKey, payload, 5 * 60 * 1000);
         }
         return jsonResponse(payload, 200, 'public, max-age=120, s-maxage=300');
       } catch {
@@ -1025,10 +1043,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         source = 'fallback';
       }
       if (videos.length > 0) {
-        searchCache.set(cacheKey, {
-          expires: Date.now() + 5 * 60 * 1000,
-          data: { videos, nextToken, source },
-        });
+        setBoundedCache(searchCache, cacheKey, { videos, nextToken, source }, 5 * 60 * 1000);
       }
       return jsonResponse(
         { query: rawQuery, filter, videos, nextToken, source },
@@ -1038,10 +1053,12 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     } catch {
       const fallback = await searchYouTubeFallback(rawQuery);
       if (fallback.length > 0) {
-        searchCache.set(cacheKey, {
-          expires: Date.now() + 5 * 60 * 1000,
-          data: { videos: fallback, nextToken: '', source: 'fallback' },
-        });
+        setBoundedCache(
+          searchCache,
+          cacheKey,
+          { videos: fallback, nextToken: '', source: 'fallback' },
+          5 * 60 * 1000
+        );
         return jsonResponse(
           { query: rawQuery, filter, videos: fallback, nextToken: '', source: 'fallback' },
           200,
@@ -1119,7 +1136,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   if (pathname === '/api/youtube/movies') {
     const token = (url.searchParams.get('token') || '').trim();
     if (token) {
-      if (token.length < 16 || token.length > 2048) {
+      if (!CONTINUATION_TOKEN_REGEX.test(token)) {
         return jsonResponse({ error: 'Token inválido.', videos: [], nextToken: '' }, 400);
       }
       try {
@@ -1193,10 +1210,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         source = 'fallback';
       }
       if (videos.length > 0) {
-        searchCache.set(cacheKey, {
-          expires: Date.now() + 5 * 60 * 1000,
-          data: { videos, nextToken, source },
-        });
+        setBoundedCache(searchCache, cacheKey, { videos, nextToken, source }, 5 * 60 * 1000);
       }
       return jsonResponse(
         { query: rawQuery, effectiveQuery, videos, nextToken, source },
@@ -1209,10 +1223,12 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         (v) => v.durationSeconds === 0 || v.durationSeconds >= 25 * 60
       );
       if (filtered.length > 0) {
-        searchCache.set(cacheKey, {
-          expires: Date.now() + 5 * 60 * 1000,
-          data: { videos: filtered, nextToken: '', source: 'fallback' },
-        });
+        setBoundedCache(
+          searchCache,
+          cacheKey,
+          { videos: filtered, nextToken: '', source: 'fallback' },
+          5 * 60 * 1000
+        );
         return jsonResponse(
           { query: rawQuery, effectiveQuery, videos: filtered, nextToken: '', source: 'fallback' },
           200,

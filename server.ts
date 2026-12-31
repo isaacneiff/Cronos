@@ -18,6 +18,7 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
     next();
   });
 
@@ -25,14 +26,8 @@ async function startServer() {
   // also mounted by Netlify Functions (netlify/functions/api.ts).
   app.all('/api/*', async (req, res) => {
     try {
-      const origin = `${req.protocol}://${req.get('host') || `localhost:${PORT}`}`;
-      const request = new Request(new URL(req.originalUrl, origin), {
+      const request = new Request(new URL(req.originalUrl, `http://localhost:${PORT}`), {
         method: req.method,
-        headers: new Headers(
-          Object.entries(req.headers).flatMap(([k, v]) =>
-            v === undefined ? [] : Array.isArray(v) ? v.map((item) => [k, item]) : [[k, v]]
-          )
-        ),
       });
 
       const response = await handleApiRequest(request);

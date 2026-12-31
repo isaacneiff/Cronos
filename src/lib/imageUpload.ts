@@ -1,3 +1,5 @@
+import { isAllowedImageHost } from './validation';
+
 export const MAX_CUSTOM_COVER_LENGTH = 58000;
 
 /**
@@ -61,6 +63,13 @@ export function isValidCustomCover(value: string): boolean {
   const clean = value.trim();
   if (!clean) return true;
   if (clean.length > 60000) return false;
-  if (/^https:\/\//.test(clean)) return true;
+  if (/^https:\/\//.test(clean)) {
+    try {
+      const parsed = new URL(clean);
+      return parsed.protocol === 'https:' && isAllowedImageHost(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
   return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(clean);
 }

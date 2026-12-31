@@ -498,7 +498,7 @@ export function HistoryView({
                   <Star className="h-3.5 w-3.5" fill={item.favorite ? 'currentColor' : 'none'} />
                 </button>
                 <a
-                  href={`https://www.youtube.com/watch?v=${item.videoId}`}
+                  href={`https://www.youtube.com/watch?v=${encodeURIComponent(item.videoId)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="Abrir no YouTube"

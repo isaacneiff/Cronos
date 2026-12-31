@@ -28,6 +28,8 @@ import { DEFAULT_PREFERENCES, SKIP_CATEGORY_META } from '../types';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   clampString,
+  isAllowedImageHost,
+  isValidVideoId,
   LIMITS,
   makeSafeCustomSkipId,
   makeSafePlaylistId,
@@ -103,9 +105,32 @@ export function saveLocalPreferences(prefs: UserPreferences): void {
 }
 
 export function loadLocalWatchHistory(): WatchHistoryItem[] {
-  return readLocal<WatchHistoryItem[]>(LOCAL_KEYS.watch, []).sort(
-    (a, b) => b.watchedAtMs - a.watchedAtMs
-  );
+  const raw = readLocal<unknown>(LOCAL_KEYS.watch, []);
+  if (!Array.isArray(raw)) return [];
+  const clean: WatchHistoryItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Partial<WatchHistoryItem>;
+    const videoId = String(item.videoId || '');
+    if (!isValidVideoId(videoId)) continue;
+    clean.push({
+      id: clampString(String(item.id || `local_${videoId}`), LIMITS.idMaxLength, `local_${videoId}`),
+      videoId,
+      title: clampString(String(item.title || `Vídeo ${videoId}`), LIMITS.titleMaxLength, `Vídeo ${videoId}`),
+      channelName: clampString(String(item.channelName || 'Canal do YouTube'), LIMITS.channelMaxLength, 'Canal do YouTube'),
+      thumbnail: sanitizeThumbnailUrl(videoId, typeof item.thumbnail === 'string' ? item.thumbnail : ''),
+      duration: clampString(String(item.duration || ''), LIMITS.durationMaxLength, ''),
+      durationSeconds: sanitizeNumber(item.durationSeconds, 0, LIMITS.maxSeconds, 0),
+      folder: clampString(String(item.folder || 'Assistidos'), LIMITS.folderMaxLength, 'Assistidos'),
+      note: clampString(String(item.note || ''), LIMITS.noteMaxLength, ''),
+      favorite: Boolean(item.favorite),
+      watchCount: sanitizeNumber(item.watchCount, 1, 100000, 1),
+      skippedSeconds: sanitizeNumber(item.skippedSeconds, 0, LIMITS.maxSeconds, 0),
+      skippedCount: sanitizeNumber(item.skippedCount, 0, 100000, 0),
+      watchedAtMs: sanitizeNumber(item.watchedAtMs, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+    });
+  }
+  return clean.sort((a, b) => b.watchedAtMs - a.watchedAtMs);
 }
 
 export function saveLocalWatchHistory(items: WatchHistoryItem[]): void {
@@ -113,10 +138,22 @@ export function saveLocalWatchHistory(items: WatchHistoryItem[]): void {
 }
 
 export function loadLocalSearchHistory(): SearchHistoryItem[] {
-  return readLocal<SearchHistoryItem[]>(LOCAL_KEYS.search, []).sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    return b.searchedAtMs - a.searchedAtMs;
-  });
+  const raw = readLocal<unknown>(LOCAL_KEYS.search, []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((entry): entry is SearchHistoryItem => Boolean(entry && typeof entry === 'object'))
+    .map((item) => ({
+      id: clampString(String(item.id || ''), LIMITS.idMaxLength, String(Date.now())),
+      query: clampString(String(item.query || ''), LIMITS.queryMaxLength, ''),
+      resultCount: sanitizeNumber(item.resultCount, 0, 1000, 0),
+      pinned: Boolean(item.pinned),
+      searchedAtMs: sanitizeNumber(item.searchedAtMs, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+    }))
+    .filter((item) => item.query.length > 0)
+    .sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.searchedAtMs - a.searchedAtMs;
+    });
 }
 
 export function saveLocalSearchHistory(items: SearchHistoryItem[]): void {
@@ -124,26 +161,68 @@ export function saveLocalSearchHistory(items: SearchHistoryItem[]): void {
 }
 
 export function loadLocalCustomSkips(videoId: string): SkipSegment[] {
-  const all = readLocal<Record<string, SkipSegment[]>>(LOCAL_KEYS.customSkips, {});
-  return all[videoId] || [];
+  if (!isValidVideoId(videoId)) return [];
+  const all = readLocal<Record<string, unknown>>(LOCAL_KEYS.customSkips, {});
+  if (!all || typeof all !== 'object' || !Array.isArray(all[videoId])) return [];
+  return (all[videoId] as unknown[])
+    .filter((s): s is SkipSegment => Boolean(s && typeof s === 'object'))
+    .map((s) => {
+      const startTime = sanitizeNumber(s.startTime, 0, LIMITS.maxSeconds, 0);
+      const endTime = sanitizeNumber(s.endTime, startTime + 0.5, LIMITS.maxSeconds, startTime + 0.5);
+      const category = (s.category in SKIP_CATEGORY_META ? s.category : 'sponsor') as SkipCategory;
+      return {
+        id: clampString(String(s.id || ''), LIMITS.idMaxLength, `custom_${startTime}`),
+        startTime,
+        endTime,
+        category,
+        label: clampString(String(s.label || SKIP_CATEGORY_META[category].label), LIMITS.labelMaxLength, SKIP_CATEGORY_META[category].label),
+        source: 'custom' as const,
+      };
+    });
 }
 
 export function saveLocalCustomSkips(videoId: string, segments: SkipSegment[]): void {
+  if (!isValidVideoId(videoId)) return;
   const all = readLocal<Record<string, SkipSegment[]>>(LOCAL_KEYS.customSkips, {});
   all[videoId] = segments.slice(0, 50);
   writeLocal(LOCAL_KEYS.customSkips, all);
 }
 
 export function loadLocalPlaylists(): Playlist[] {
-  const raw = readLocal<Playlist[]>(LOCAL_KEYS.playlists, []);
+  const raw = readLocal<unknown>(LOCAL_KEYS.playlists, []);
   if (!Array.isArray(raw)) return [];
   return raw
-    .map((p) => ({
-      ...p,
-      items: Array.isArray(p.items)
-        ? [...p.items].sort((a, b) => a.position - b.position)
-        : [],
-    }))
+    .filter((p): p is Playlist => Boolean(p && typeof p === 'object'))
+    .map((p) => {
+      const rawCustom = typeof p.customCover === 'string' ? p.customCover : '';
+      const cleanItems: PlaylistItem[] = Array.isArray(p.items)
+        ? p.items
+            .filter((item): item is PlaylistItem => Boolean(item && typeof item === 'object' && isValidVideoId(String(item.videoId || ''))))
+            .map((item) => ({
+              id: clampString(String(item.id || item.videoId), LIMITS.idMaxLength, item.videoId),
+              videoId: item.videoId,
+              title: clampString(String(item.title || `Vídeo ${item.videoId}`), LIMITS.titleMaxLength, `Vídeo ${item.videoId}`),
+              channelName: clampString(String(item.channelName || 'Canal do YouTube'), LIMITS.channelMaxLength, 'Canal do YouTube'),
+              thumbnail: sanitizeThumbnailUrl(item.videoId, typeof item.thumbnail === 'string' ? item.thumbnail : ''),
+              duration: clampString(String(item.duration || ''), LIMITS.durationMaxLength, ''),
+              durationSeconds: sanitizeNumber(item.durationSeconds, 0, LIMITS.maxSeconds, 0),
+              position: sanitizeNumber(item.position, 0, 1000000, 0),
+              addedAtMs: sanitizeNumber(item.addedAtMs, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+            }))
+            .sort((a, b) => a.position - b.position)
+        : [];
+      return {
+        id: clampString(String(p.id || ''), LIMITS.idMaxLength, `pl_${Date.now()}`),
+        name: clampString(String(p.name || 'Playlist'), LIMITS.playlistNameMaxLength, 'Playlist'),
+        description: clampString(String(p.description || ''), LIMITS.playlistDescMaxLength, ''),
+        coverThumbnail: sanitizeCoverThumbnail(typeof p.coverThumbnail === 'string' ? p.coverThumbnail : ''),
+        customCover: isValidCustomCover(rawCustom) ? rawCustom : '',
+        itemCount: cleanItems.length,
+        createdAtMs: sanitizeNumber(p.createdAtMs, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+        updatedAtMs: sanitizeNumber(p.updatedAtMs, 0, Number.MAX_SAFE_INTEGER, Date.now()),
+        items: cleanItems,
+      };
+    })
     .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 }
 
@@ -272,25 +351,29 @@ export async function fetchWatchHistory(uid: string): Promise<WatchHistoryItem[]
       limit(100)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        videoId: String(data.videoId || ''),
-        title: String(data.title || ''),
-        channelName: String(data.channelName || 'Canal do YouTube'),
-        thumbnail: sanitizeThumbnailUrl(String(data.videoId || ''), String(data.thumbnail || '')),
-        duration: String(data.duration || ''),
-        durationSeconds: sanitizeNumber(data.durationSeconds, 0, LIMITS.maxSeconds, 0),
-        folder: String(data.folder || 'Assistidos'),
-        note: String(data.note || ''),
-        favorite: Boolean(data.favorite),
-        watchCount: sanitizeNumber(data.watchCount, 1, 100000, 1),
-        skippedSeconds: sanitizeNumber(data.skippedSeconds, 0, LIMITS.maxSeconds, 0),
-        skippedCount: sanitizeNumber(data.skippedCount, 0, 100000, 0),
-        watchedAtMs: toMillis(data.watchedAt),
-      };
-    });
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const videoId = String(data.videoId || '');
+        if (!isValidVideoId(videoId)) return null;
+        return {
+          id: d.id,
+          videoId,
+          title: String(data.title || ''),
+          channelName: String(data.channelName || 'Canal do YouTube'),
+          thumbnail: sanitizeThumbnailUrl(videoId, String(data.thumbnail || '')),
+          duration: String(data.duration || ''),
+          durationSeconds: sanitizeNumber(data.durationSeconds, 0, LIMITS.maxSeconds, 0),
+          folder: String(data.folder || 'Assistidos'),
+          note: String(data.note || ''),
+          favorite: Boolean(data.favorite),
+          watchCount: sanitizeNumber(data.watchCount, 1, 100000, 1),
+          skippedSeconds: sanitizeNumber(data.skippedSeconds, 0, LIMITS.maxSeconds, 0),
+          skippedCount: sanitizeNumber(data.skippedCount, 0, 100000, 0),
+          watchedAtMs: toMillis(data.watchedAt),
+        };
+      })
+      .filter((item): item is WatchHistoryItem => item !== null);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -642,7 +725,14 @@ export async function deleteCustomSkip(id: string): Promise<void> {
 function sanitizeCoverThumbnail(candidate?: string): string {
   const clean = (candidate || '').trim();
   if (clean && LIMITS.thumbnailPattern.test(clean) && clean.length <= LIMITS.thumbnailMaxLength) {
-    return clean;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol === 'https:' && isAllowedImageHost(parsed.hostname)) {
+        return parsed.toString().slice(0, LIMITS.thumbnailMaxLength);
+      }
+    } catch {
+      // Invalid URL
+    }
   }
   return '';
 }
@@ -689,21 +779,24 @@ export async function fetchPlaylistItems(
       limit(200)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      const videoId = String(data.videoId || d.id);
-      return {
-        id: d.id,
-        videoId,
-        title: clampString(String(data.title || `Vídeo ${videoId}`), LIMITS.titleMaxLength, `Vídeo ${videoId}`),
-        channelName: clampString(String(data.channelName || 'Canal do YouTube'), LIMITS.channelMaxLength, 'Canal do YouTube'),
-        thumbnail: sanitizeThumbnailUrl(videoId, String(data.thumbnail || '')),
-        duration: clampString(String(data.duration || ''), LIMITS.durationMaxLength, ''),
-        durationSeconds: sanitizeNumber(data.durationSeconds, 0, LIMITS.maxSeconds, 0),
-        position: sanitizeNumber(data.position, 0, 1000000, 0),
-        addedAtMs: toMillis(data.addedAt),
-      };
-    });
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const videoId = String(data.videoId || d.id);
+        if (!isValidVideoId(videoId)) return null;
+        return {
+          id: d.id,
+          videoId,
+          title: clampString(String(data.title || `Vídeo ${videoId}`), LIMITS.titleMaxLength, `Vídeo ${videoId}`),
+          channelName: clampString(String(data.channelName || 'Canal do YouTube'), LIMITS.channelMaxLength, 'Canal do YouTube'),
+          thumbnail: sanitizeThumbnailUrl(videoId, String(data.thumbnail || '')),
+          duration: clampString(String(data.duration || ''), LIMITS.durationMaxLength, ''),
+          durationSeconds: sanitizeNumber(data.durationSeconds, 0, LIMITS.maxSeconds, 0),
+          position: sanitizeNumber(data.position, 0, 1000000, 0),
+          addedAtMs: toMillis(data.addedAt),
+        };
+      })
+      .filter((item): item is PlaylistItem => item !== null);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Clock, Copy, Loader2, Minus, Music2, Plus, RotateCw, Search } from 'lucide-react';
-import { formatTime } from '../lib/validation';
+import { formatTime, isValidVideoId } from '../lib/validation';
 
 export interface LyricLine {
   time: number | null;
@@ -31,27 +31,34 @@ interface LyricsPanelProps {
 const SYNC_OFFSETS_KEY = 'cronos_lyric_offsets_v1';
 
 function loadSavedOffset(videoId: string): number {
+  if (!isValidVideoId(videoId)) return 0;
   try {
     const raw = localStorage.getItem(SYNC_OFFSETS_KEY);
     if (!raw) return 0;
     const map = JSON.parse(raw) as Record<string, unknown>;
     const val = map[videoId];
-    return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+    return typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(-30, Math.min(30, val))
+      : 0;
   } catch {
     return 0;
   }
 }
 
 function saveOffset(videoId: string, offsetSec: number): void {
+  if (!isValidVideoId(videoId)) return;
   try {
     const raw = localStorage.getItem(SYNC_OFFSETS_KEY);
     const map = raw ? (JSON.parse(raw) as Record<string, number>) : {};
-    if (Math.abs(offsetSec) < 0.05) {
+    const clamped = Math.max(-30, Math.min(30, Number(offsetSec.toFixed(2))));
+    if (Math.abs(clamped) < 0.05) {
       delete map[videoId];
     } else {
-      map[videoId] = Number(offsetSec.toFixed(2));
+      map[videoId] = clamped;
     }
-    const entries = Object.entries(map).slice(-80);
+    const entries = Object.entries(map)
+      .filter(([k, v]) => isValidVideoId(k) && typeof v === 'number' && Number.isFinite(v))
+      .slice(-80);
     localStorage.setItem(SYNC_OFFSETS_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch {
     // Ignore storage failures

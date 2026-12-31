@@ -73,15 +73,29 @@ export function clampString(value: string, maxLength: number, fallback = ''): st
   return clean.slice(0, maxLength);
 }
 
+export function isAllowedImageHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'i.ytimg.com' ||
+    host.endsWith('.ytimg.com') ||
+    host.endsWith('.ggpht.com') ||
+    host.endsWith('.googleusercontent.com')
+  );
+}
+
 export function sanitizeThumbnailUrl(videoId: string, candidate?: string): string {
-  if (
-    candidate &&
-    LIMITS.thumbnailPattern.test(candidate) &&
-    candidate.length <= LIMITS.thumbnailMaxLength
-  ) {
-    return candidate;
+  const trimmed = (candidate || '').trim();
+  if (trimmed && trimmed.length <= LIMITS.thumbnailMaxLength && LIMITS.thumbnailPattern.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' && isAllowedImageHost(parsed.hostname)) {
+        return parsed.toString().slice(0, LIMITS.thumbnailMaxLength);
+      }
+    } catch {
+      // Fall back to canonical YouTube thumbnail
+    }
   }
-  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  return isValidVideoId(videoId) ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '';
 }
 
 export function sanitizeSkipCategories(categories: unknown): SkipCategory[] {

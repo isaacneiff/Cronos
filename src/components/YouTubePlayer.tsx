@@ -45,7 +45,7 @@ import {
   DEFAULT_FOLDERS,
   SKIP_CATEGORY_META,
 } from '../types';
-import { formatTime, parseTimeInput } from '../lib/validation';
+import { formatTime, isValidVideoId, parseTimeInput, sanitizeThumbnailUrl } from '../lib/validation';
 
 declare global {
   interface Window {
@@ -972,22 +972,27 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   };
 
   const handleDownloadCover = async () => {
-    if (downloadingCover) return;
+    if (downloadingCover || !isValidVideoId(video.videoId)) return;
     setDownloadingCover(true);
-    const candidates = [
-      `https://i.ytimg.com/vi/${video.videoId}/maxresdefault.jpg`,
-      `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
-      video.thumbnail,
-    ].filter(Boolean);
+    const safeThumb = sanitizeThumbnailUrl(video.videoId, video.thumbnail);
+    const candidates = Array.from(
+      new Set(
+        [
+          `https://i.ytimg.com/vi/${video.videoId}/maxresdefault.jpg`,
+          `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
+          safeThumb,
+        ].filter(Boolean)
+      )
+    );
 
     try {
       let blob: Blob | null = null;
       for (const candidate of candidates) {
         try {
-          const res = await fetch(candidate);
+          const res = await fetch(candidate, { referrerPolicy: 'no-referrer' });
           if (res.ok) {
             const b = await res.blob();
-            if (b.size > 1500) {
+            if (b.size > 1500 && (!b.type || b.type.startsWith('image/'))) {
               blob = b;
               break;
             }
