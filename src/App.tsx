@@ -163,6 +163,7 @@ export default function App() {
     }
   });
   const [playStack, setPlayStack] = useState<VideoItem[]>([]);
+  const [upNextQueue, setUpNextQueue] = useState<VideoItem[]>([]);
   const [sponsorSegments, setSponsorSegments] = useState<SkipSegment[]>([]);
   const [customSegments, setCustomSegments] = useState<SkipSegment[]>([]);
   const [loadingSegments, setLoadingSegments] = useState(false);
@@ -418,12 +419,34 @@ export default function App() {
     ytPlayerRef.current?.pause();
     setCurrentVideo(null);
     setActivePlaylistQueue(null);
+    setUpNextQueue([]);
     setSponsorSegments([]);
     setCustomSegments([]);
     if (view === 'watch') {
       setView('home');
     }
   }, [view]);
+
+  const seedUpNextQueue = useCallback(
+    (selectedVideoId: string, sourceList: VideoItem[], fallbackPool: VideoItem[] = []) => {
+      const idx = sourceList.findIndex((item) => item.videoId === selectedVideoId);
+      const after =
+        idx >= 0
+          ? sourceList.slice(idx + 1)
+          : sourceList.filter((item) => item.videoId !== selectedVideoId);
+
+      const seen = new Set<string>([selectedVideoId, ...after.map((v) => v.videoId)]);
+      const combined = [...after];
+      for (const extra of fallbackPool) {
+        if (!seen.has(extra.videoId)) {
+          seen.add(extra.videoId);
+          combined.push(extra);
+        }
+      }
+      setUpNextQueue(combined.slice(0, 25));
+    },
+    []
+  );
 
   const handleToggleAutoPlay = useCallback(() => {
     setAutoPlayEnabled((prev) => {
@@ -606,11 +629,13 @@ export default function App() {
           };
           setIsSearching(false);
           setActivePlaylistQueue(null);
+          seedUpNextQueue(video.videoId, homeRecs);
           await openVideo(video);
           return;
         } catch {
           setIsSearching(false);
           setActivePlaylistQueue(null);
+          seedUpNextQueue(directId, homeRecs);
           await openVideo({
             videoId: directId,
             title: `Vídeo ${directId}`,
@@ -1777,6 +1802,7 @@ export default function App() {
       }
       const safeStart = Math.max(0, Math.min(ordered.length - 1, startIndex));
       const targetItem = ordered[safeStart];
+      setUpNextQueue([]);
       setActivePlaylistQueue({
         playlistId: playlist.id,
         playlistName: playlist.name,
@@ -1808,30 +1834,13 @@ export default function App() {
     [ensurePlaylistItemsLoaded, handlePlayPlaylist, showToast]
   );
 
-  // Up next queue: follows active custom playlist when set, otherwise search results, home mix, or history
+  // Up next queue: follows active custom playlist when set, otherwise the explicit forward queue
   const upNextVideos = useMemo(() => {
     if (activePlaylistQueue) {
       return activePlaylistQueue.items.slice(activePlaylistQueue.index + 1);
     }
-    const activeId = currentVideo?.videoId;
-    const fromSearch = searchResults.filter((v) => v.videoId !== activeId);
-    if (fromSearch.length > 0) return fromSearch.slice(0, 12);
-    const fromHome = homeRecs.filter((v) => v.videoId !== activeId);
-    if (fromHome.length > 0) return fromHome.slice(0, 12);
-    return watchHistory
-      .filter((w) => w.videoId !== activeId)
-      .slice(0, 10)
-      .map((w) => ({
-        videoId: w.videoId,
-        title: w.title,
-        channelName: w.channelName,
-        thumbnail: w.thumbnail,
-        duration: w.duration,
-        durationSeconds: w.durationSeconds,
-        views: '',
-        publishedTime: '',
-      }));
-  }, [activePlaylistQueue, currentVideo, searchResults, homeRecs, watchHistory]);
+    return upNextQueue;
+  }, [activePlaylistQueue, upNextQueue]);
 
   const handleNextVideo = useCallback(
     (fromAutoEnd = false) => {
@@ -1862,11 +1871,15 @@ export default function App() {
         }
         return;
       }
-      if (upNextVideos.length > 0) {
-        openVideo(upNextVideos[0], 'Música', true, { preserveView: fromAutoEnd });
+      if (upNextQueue.length > 0) {
+        const [nextItem, ...rest] = upNextQueue;
+        setUpNextQueue(rest);
+        openVideo(nextItem, 'Música', true, { preserveView: fromAutoEnd });
+      } else if (fromAutoEnd) {
+        showToast('Fim da fila de reprodução.');
       }
     },
-    [activePlaylistQueue, repeatPlaylist, currentVideo, upNextVideos, openVideo, showToast]
+    [activePlaylistQueue, repeatPlaylist, currentVideo, upNextQueue, openVideo, showToast]
   );
 
   const handlePrevVideo = useCallback(() => {
@@ -1886,6 +1899,14 @@ export default function App() {
     if (playStack.length > 0) {
       const [previous, ...rest] = playStack;
       setPlayStack(rest);
+      if (currentVideo && currentVideo.videoId !== previous.videoId) {
+        setUpNextQueue((prev) => [
+          currentVideo,
+          ...prev.filter(
+            (v) => v.videoId !== currentVideo.videoId && v.videoId !== previous.videoId
+          ),
+        ]);
+      }
       openVideo(previous, 'Assistidos', false);
     }
   }, [activePlaylistQueue, currentVideo, playStack, openVideo]);
@@ -2211,6 +2232,22 @@ export default function App() {
               }}
               onPlayVideo={(video, folder) => {
                 setActivePlaylistQueue(null);
+                const inHomeRecs = homeRecs.some((r) => r.videoId === video.videoId);
+                if (inHomeRecs) {
+                  seedUpNextQueue(video.videoId, homeRecs);
+                } else {
+                  const historyVideos: VideoItem[] = watchHistory.map((w) => ({
+                    videoId: w.videoId,
+                    title: w.title,
+                    channelName: w.channelName,
+                    thumbnail: w.thumbnail,
+                    duration: w.duration,
+                    durationSeconds: w.durationSeconds,
+                    views: '',
+                    publishedTime: '',
+                  }));
+                  seedUpNextQueue(video.videoId, historyVideos, homeRecs);
+                }
                 openVideo(video, folder || 'Música');
               }}
               onSaveToPlaylist={(video) => setPickerVideo(video)}
@@ -2330,6 +2367,7 @@ export default function App() {
                         video={video}
                         onSelect={(selected) => {
                           setActivePlaylistQueue(null);
+                          seedUpNextQueue(selected.videoId, searchResults);
                           openVideo(selected);
                         }}
                         onSaveToPlaylist={(selected) => setPickerVideo(selected)}
@@ -2491,6 +2529,8 @@ export default function App() {
                               if (idx >= 0) {
                                 setActivePlaylistQueue({ ...activePlaylistQueue, index: idx });
                               }
+                            } else {
+                              seedUpNextQueue(selected.videoId, upNextQueue);
                             }
                             openVideo(selected, 'Assistidos', !activePlaylistQueue);
                           }}
@@ -2516,6 +2556,7 @@ export default function App() {
               onLoadMore={loadMoreMovies}
               onSelectMovie={(video) => {
                 setActivePlaylistQueue(null);
+                seedUpNextQueue(video.videoId, movies);
                 openVideo(video, 'Filmes');
               }}
               onSaveToPlaylist={(video) => setPickerVideo(video)}
@@ -2568,6 +2609,17 @@ export default function App() {
               isSignedIn={Boolean(user)}
               onPlayVideo={(item) => {
                 setActivePlaylistQueue(null);
+                const historyVideos: VideoItem[] = watchHistory.map((w) => ({
+                  videoId: w.videoId,
+                  title: w.title,
+                  channelName: w.channelName,
+                  thumbnail: w.thumbnail,
+                  duration: w.duration,
+                  durationSeconds: w.durationSeconds,
+                  views: '',
+                  publishedTime: '',
+                }));
+                seedUpNextQueue(item.videoId, historyVideos);
                 openVideo({
                   videoId: item.videoId,
                   title: item.title,

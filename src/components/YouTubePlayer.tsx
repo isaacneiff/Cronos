@@ -208,8 +208,10 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   const latestVideoIdRef = useRef(video.videoId);
   const endedFiredForIdRef = useRef<string | null>(null);
   const errorSkippedIdRef = useRef<string | null>(null);
+  const consecutiveErrorsRef = useRef(0);
   const isPlayingRef = useRef(false);
   const hasStartedCurrentTrackRef = useRef(false);
+  const awaitingNewTrackRef = useRef(false);
   const trackLoadStartedAtRef = useRef(Date.now());
   latestVideoIdRef.current = video.videoId;
 
@@ -345,6 +347,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   useEffect(() => {
     skippedIdsRef.current.clear();
     endedFiredForIdRef.current = null;
+    if (errorSkippedIdRef.current === null) {
+      consecutiveErrorsRef.current = 0;
+    }
     errorSkippedIdRef.current = null;
     isPlayingRef.current = false;
     hasStartedCurrentTrackRef.current = false;
@@ -355,6 +360,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
 
     const p = playerRef.current;
     if (isReady && p && loadedVideoIdRef.current !== video.videoId) {
+      awaitingNewTrackRef.current = true;
       loadedVideoIdRef.current = video.videoId;
       try {
         p.loadVideoById({ videoId: video.videoId, startSeconds: 0 });
@@ -477,20 +483,43 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
             if (cancelled) return;
             const state = window.YT?.PlayerState;
             if (!state) return;
+
+            if (
+              e.data === state.UNSTARTED ||
+              e.data === state.BUFFERING ||
+              e.data === state.CUED
+            ) {
+              awaitingNewTrackRef.current = false;
+            }
+
             if (e.data === state.PLAYING) {
+              let curT = 0;
+              let curDur = 0;
+              try {
+                curT = e.target.getCurrentTime?.() ?? 0;
+                curDur = e.target.getDuration?.() ?? 0;
+              } catch {
+                // Ignore
+              }
+              if (awaitingNewTrackRef.current) {
+                const elapsed = Date.now() - trackLoadStartedAtRef.current;
+                const looksLikeNewTrack =
+                  curT < 5 || elapsed > 800 || (curDur > 5 && curT < curDur - 2);
+                if (!looksLikeNewTrack) return;
+                awaitingNewTrackRef.current = false;
+              }
               isPlayingRef.current = true;
               hasStartedCurrentTrackRef.current = true;
+              consecutiveErrorsRef.current = 0;
               setIsPlaying(true);
               endedFiredForIdRef.current = null;
               latestRef.current.onPlaybackStart?.();
-              const dur = e.target.getDuration();
-              if (dur > 0) setDuration(dur);
+              if (curDur > 0) setDuration(curDur);
             } else if (e.data === state.PAUSED || e.data === state.BUFFERING) {
               isPlayingRef.current = false;
               setIsPlaying(false);
             } else if (e.data === state.ENDED) {
-              const elapsedSinceLoad = Date.now() - trackLoadStartedAtRef.current;
-              if (hasStartedCurrentTrackRef.current || elapsedSinceLoad > 1800) {
+              if (!awaitingNewTrackRef.current && hasStartedCurrentTrackRef.current) {
                 triggerTrackEnded(e.target);
               }
             }
@@ -498,7 +527,9 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           onError: () => {
             if (cancelled) return;
             const currentId = latestVideoIdRef.current;
+            consecutiveErrorsRef.current += 1;
             if (
+              consecutiveErrorsRef.current < 3 &&
               errorSkippedIdRef.current !== currentId &&
               latestRef.current.autoPlayEnabled &&
               latestRef.current.hasNext
@@ -554,18 +585,27 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
       } catch {
         return;
       }
+      if (awaitingNewTrackRef.current) {
+        const elapsed = Date.now() - trackLoadStartedAtRef.current;
+        const confirmedSwitch =
+          pState !== 0 &&
+          (t < 3 || (dur > 5 && t < dur - 2) || elapsed > 1500);
+        if (!confirmedSwitch) return;
+        awaitingNewTrackRef.current = false;
+      }
+
       if (Number.isFinite(t)) setCurrentTime(t);
       if (Number.isFinite(dur) && dur > 0) setDuration(dur);
 
       if (pState === 1) {
         hasStartedCurrentTrackRef.current = true;
+        consecutiveErrorsRef.current = 0;
       }
 
       // Backup end-of-track detection in case YouTube IFrame drops ENDED in throttled tabs
-      const canDetectEnd =
-        hasStartedCurrentTrackRef.current || Date.now() - trackLoadStartedAtRef.current > 2500;
       const reachedEnd =
-        canDetectEnd && (pState === 0 || (dur > 3 && t >= dur - 0.3 && isPlayingRef.current));
+        hasStartedCurrentTrackRef.current &&
+        (pState === 0 || (dur > 3 && t >= dur - 0.3 && isPlayingRef.current));
       if (reachedEnd) {
         const currentId = latestVideoIdRef.current;
         if (latestRef.current.repeatOne) {
@@ -654,6 +694,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           skippedIdsRef.current.clear();
           endedFiredForIdRef.current = null;
           hasStartedCurrentTrackRef.current = false;
+          awaitingNewTrackRef.current = false;
           trackLoadStartedAtRef.current = Date.now();
           playerRef.current?.seekTo(0, true);
           playerRef.current?.playVideo();
