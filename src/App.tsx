@@ -78,6 +78,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineBanner } from './components/OfflineBanner';
 import { MoviesView } from './components/MoviesView';
 import { MoviePlayer } from './components/MoviePlayer';
+import { RedeCanaisView } from './components/RedeCanaisView';
 
 const TOPIC_SHORTCUTS = [
   'Documentários',
@@ -596,6 +597,7 @@ export default function App() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (view === 'redecanais') return;
     if (view === 'movies' || view === 'watch-movie') {
       const directId = extractYouTubeVideoId(searchInput);
       if (directId) {
@@ -894,6 +896,7 @@ export default function App() {
   const navItems: Array<{ id: AppView; label: string; icon: typeof Compass; hidden?: boolean }> = [
     { id: 'explore', label: 'Explorar', icon: Compass },
     { id: 'movies', label: 'Filmes', icon: Film },
+    { id: 'redecanais', label: 'Streaming externo', icon: Play },
     { id: 'watch', label: 'Assistindo', icon: Play, hidden: !currentVideo },
     { id: 'history', label: 'Histórico', icon: History },
     { id: 'settings', label: 'Ajustes de pulos', icon: SlidersHorizontal },
@@ -1280,6 +1283,8 @@ export default function App() {
             />
           )}
 
+          {view === 'redecanais' && <RedeCanaisView />}
+
           {view === 'history' && (
             <HistoryView
               watchHistory={watchHistory}
@@ -1339,7 +1344,7 @@ export default function App() {
       >
         <div
           className={`grid h-14 items-center ${
-            currentVideo ? 'grid-cols-5' : 'grid-cols-4'
+            currentVideo ? 'grid-cols-6' : 'grid-cols-5'
           }`}
         >
           {navItems
