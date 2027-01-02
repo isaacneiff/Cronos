@@ -161,7 +161,7 @@ interface YouTubePlayerProps {
   mediaSessionActive?: boolean;
   onPlaybackStart?: () => void;
   onOpenLocalAudio?: () => void;
-  onOpenChannel?: (channelName: string) => void;
+  onOpenChannel?: (channelName: string, videoId?: string) => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -1305,7 +1305,17 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
                     <h2 className="truncate font-display text-sm font-semibold text-[#F4F5F7]">
                       {video.title}
                     </h2>
-                    <p className="truncate text-xs text-[#969BA8]">{video.channelName}</p>
+                    {onOpenChannel && video.channelName ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenChannel(video.channelName, video.videoId)}
+                        className="truncate text-left text-xs text-[#969BA8] transition-colors hover:text-[#F4F5F7] hover:underline"
+                      >
+                        {video.channelName}
+                      </button>
+                    ) : (
+                      <p className="truncate text-xs text-[#969BA8]">{video.channelName}</p>
+                    )}
                   </div>
                 </div>
                 <LyricsPanel
@@ -1337,7 +1347,17 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
                   <h2 className="line-clamp-2 font-display text-lg font-semibold leading-snug text-[#F4F5F7] sm:text-xl">
                     {video.title}
                   </h2>
-                  <p className="mt-1 truncate text-sm text-[#969BA8]">{video.channelName}</p>
+                  {onOpenChannel && video.channelName ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenChannel(video.channelName, video.videoId)}
+                      className="mt-1 max-w-full truncate text-sm text-[#969BA8] transition-colors hover:text-[#F4F5F7] hover:underline"
+                    >
+                      {video.channelName}
+                    </button>
+                  ) : (
+                    <p className="mt-1 truncate text-sm text-[#969BA8]">{video.channelName}</p>
+                  )}
                 </div>
 
                 {showLyrics && showMiniVideoInMusicMode && (
@@ -1786,7 +1806,18 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
             {video.title}
           </h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-[#969BA8]">
-            <span className="font-medium text-[#D1D5DB]">{video.channelName}</span>
+            {onOpenChannel && video.channelName ? (
+              <button
+                type="button"
+                onClick={() => onOpenChannel(video.channelName, video.videoId)}
+                className="font-medium text-[#D1D5DB] transition-colors hover:text-white hover:underline"
+                title={`Abrir canal de ${video.channelName}`}
+              >
+                {video.channelName}
+              </button>
+            ) : (
+              <span className="font-medium text-[#D1D5DB]">{video.channelName}</span>
+            )}
             {video.views && (
               <>
                 <span aria-hidden="true" className="text-[#666C7A]">

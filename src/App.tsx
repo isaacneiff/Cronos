@@ -97,8 +97,9 @@ import { isPhoneOrTabletOS } from './lib/device';
 import { CronosLogo } from './components/CronosLogo';
 import {
   buildHomeTasteChips,
-  buildQueriesForTasteChip,
+  buildTasteRecommendationPlan,
   hasMusicPreferences,
+  isCleanRecommendationTrack,
   loadMusicPreferences,
   sanitizeMusicPreferences,
   saveMusicPreferences,
@@ -137,7 +138,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const [view, setView] = useState<AppView>('home');
-  const [selectedChannel, setSelectedChannel] = useState<string | null>(null);
+  const [selectedChannel, setSelectedChannel] = useState<{ name: string; videoId?: string } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
 
@@ -183,6 +184,7 @@ export default function App() {
   const [isLoadingHomeRecs, setIsLoadingHomeRecs] = useState(false);
   const [homeRecsError, setHomeRecsError] = useState('');
   const homeRecsBootedRef = useRef(false);
+  const homeRecsRotationRef = useRef(0);
 
   // Custom playlists state (Cloud Firestore when signed in, localStorage for guests)
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -652,6 +654,7 @@ export default function App() {
         }
       }
 
+      setSelectedChannel(null);
       setView('explore');
       setMobileMenuOpen(false);
       setActiveQuery(clean);
@@ -755,72 +758,139 @@ export default function App() {
     // No unsolicited automatic search on boot: Home screen opens directly to user music preferences
   }, [performSearch]);
 
+  const allPlaylistItems = useMemo(
+    () => Object.values(playlistItemsById).flat(),
+    [playlistItemsById]
+  );
+
   const fetchHomeRecommendations = useCallback(
     async (
       chip: HomeTasteChip,
       overridePrefs?: MusicPreferences,
       overrideWatch?: WatchHistoryItem[],
-      overrideSearch?: SearchHistoryItem[]
+      overrideSearch?: SearchHistoryItem[],
+      overrideRotation?: number
     ) => {
       setActiveTasteChip(chip);
       setIsLoadingHomeRecs(true);
       setHomeRecsError('');
       try {
-        const queries = buildQueriesForTasteChip(
+        const currentPrefs = overridePrefs || musicPrefs;
+        const currentWatch = overrideWatch || watchHistory;
+        const currentSearch = overrideSearch || searchHistory;
+        const rotation =
+          typeof overrideRotation === 'number' ? overrideRotation : homeRecsRotationRef.current;
+
+        const plan = buildTasteRecommendationPlan(
           chip,
-          overridePrefs || musicPrefs,
-          overrideWatch || watchHistory,
-          overrideSearch || searchHistory
+          currentPrefs,
+          currentWatch,
+          currentSearch,
+          allPlaylistItems,
+          rotation
         );
-        if (queries.length === 0) {
+
+        if (plan.relatedSeedIds.length === 0 && plan.queries.length === 0) {
           setHomeRecs([]);
           return;
         }
 
-        const settled = await Promise.allSettled(
-          queries.map(async (q) => {
-            const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
-            const data = (await res.json()) as { videos?: VideoItem[]; error?: string };
-            if (!res.ok || !Array.isArray(data.videos)) {
-              throw new Error(data.error || 'Erro ao buscar recomendações.');
+        const enforceSingleSong = chip.type !== 'yt-search';
+
+        const relatedRequests = plan.relatedSeedIds.map(async (seedId) => {
+          const res = await fetch(`/api/youtube/related?id=${encodeURIComponent(seedId)}`);
+          if (!res.ok) return [] as VideoItem[];
+          const data = (await res.json()) as { videos?: VideoItem[] };
+          const list = Array.isArray(data.videos) ? data.videos : [];
+          return enforceSingleSong ? list.filter(isCleanRecommendationTrack) : list;
+        });
+
+        const searchRequests = plan.queries.map(async (q) => {
+          const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(q)}`);
+          const data = (await res.json()) as { videos?: VideoItem[]; error?: string };
+          if (!res.ok || !Array.isArray(data.videos)) {
+            throw new Error(data.error || 'Erro ao buscar recomendações.');
+          }
+          let list = data.videos;
+          if (enforceSingleSong) {
+            list = list.filter(isCleanRecommendationTrack);
+            // When querying an artist name directly, reject unrelated videos that don't even match the artist
+            if (chip.type !== 'genre') {
+              const coreNeedle = q
+                .replace(/\s+(official audio|ao vivo|clipe oficial|feat)$/i, '')
+                .trim()
+                .toLowerCase();
+              if (coreNeedle.length >= 2) {
+                const matched = list.filter(
+                  (v) =>
+                    v.title.toLowerCase().includes(coreNeedle) ||
+                    v.channelName.toLowerCase().includes(coreNeedle)
+                );
+                if (matched.length > 0) {
+                  list = matched;
+                }
+              }
             }
-            return data.videos;
-          })
-        );
+          }
+          return list;
+        });
+
+        const [relatedSettled, searchSettled] = await Promise.all([
+          Promise.allSettled(relatedRequests),
+          Promise.allSettled(searchRequests),
+        ]);
 
         const buckets: VideoItem[][] = [];
         let lastErr = '';
-        for (const item of settled) {
-          if (item.status === 'fulfilled') {
+
+        // Put real YouTube related tracks first so recommendations closely match listened songs/artists
+        for (const item of relatedSettled) {
+          if (item.status === 'fulfilled' && item.value.length > 0) {
             buckets.push(item.value);
-          } else if (item.reason instanceof Error) {
+          }
+        }
+        for (const item of searchSettled) {
+          if (item.status === 'fulfilled' && item.value.length > 0) {
+            buckets.push(item.value);
+          } else if (item.status === 'rejected' && item.reason instanceof Error) {
             lastErr = item.reason.message;
           }
         }
 
         if (buckets.length === 0) {
-          throw new Error(lastErr || 'Erro ao buscar músicas para sua preferência.');
+          throw new Error(lastErr || 'Erro ao buscar músicas para o seu perfil.');
         }
 
-        // Round-robin interleave and deduplicate so blended filters stay varied
+        // Round-robin interleave across real related + personalized search buckets
         const merged: VideoItem[] = [];
+        const fallbackCandidates: VideoItem[] = [];
         const seen = new Set<string>();
-        const currentWatch = overrideWatch || watchHistory;
         const historyVideoIds = new Set(currentWatch.map((w) => w.videoId));
         const maxLen = buckets.reduce((m, b) => Math.max(m, b.length), 0);
+
         for (let idx = 0; idx < maxLen && merged.length < 16; idx++) {
           for (const bucket of buckets) {
             const v = bucket[idx];
-            if (v && !seen.has(v.videoId)) {
-              if (chip.type !== 'played' && historyVideoIds.has(v.videoId)) {
-                continue; // Skip already listened songs to diversify FY feed
-              }
-              seen.add(v.videoId);
-              merged.push(v);
-              if (merged.length >= 16) break;
+            if (!v || seen.has(v.videoId)) continue;
+            seen.add(v.videoId);
+            if (chip.type !== 'played' && historyVideoIds.has(v.videoId)) {
+              // Keep as same-taste backfill only if too few unheard tracks exist
+              fallbackCandidates.push(v);
+              continue;
             }
+            merged.push(v);
+            if (merged.length >= 16) break;
           }
         }
+
+        // Safety net: keep feed full using the SAME artist/taste candidates (never random genres)
+        if (merged.length < 8 && fallbackCandidates.length > 0) {
+          for (const v of fallbackCandidates) {
+            merged.push(v);
+            if (merged.length >= 12) break;
+          }
+        }
+
         setHomeRecs(merged);
       } catch (err) {
         setHomeRecsError(
@@ -833,26 +903,28 @@ export default function App() {
         setIsLoadingHomeRecs(false);
       }
     },
-    [musicPrefs, watchHistory, searchHistory]
+    [musicPrefs, watchHistory, searchHistory, allPlaylistItems]
   );
 
   // Load smart personalized Home tracks automatically once dataReady if user has saved preferences OR YouTube history
   useEffect(() => {
     if (!dataReady || homeRecsBootedRef.current) return;
-    const hasHistory = watchHistory.length > 0 || searchHistory.length > 0;
+    const hasHistory =
+      watchHistory.length > 0 || searchHistory.length > 0 || allPlaylistItems.length > 0;
     if (!hasMusicPreferences(musicPrefs) && !hasHistory) return;
     homeRecsBootedRef.current = true;
-    const chips = buildHomeTasteChips(musicPrefs, watchHistory, searchHistory);
+    const chips = buildHomeTasteChips(musicPrefs, watchHistory, searchHistory, allPlaylistItems);
     if (chips.length > 0) {
-      fetchHomeRecommendations(chips[0], musicPrefs, watchHistory, searchHistory);
+      fetchHomeRecommendations(chips[0], musicPrefs, watchHistory, searchHistory, 0);
     }
-  }, [dataReady, musicPrefs, watchHistory, searchHistory, fetchHomeRecommendations]);
+  }, [dataReady, musicPrefs, watchHistory, searchHistory, allPlaylistItems, fetchHomeRecommendations]);
 
   const handleSaveMusicPrefs = useCallback(
     (next: MusicPreferences) => {
       const saved = saveMusicPreferences(next);
       setMusicPrefs(saved);
       homeRecsBootedRef.current = true;
+      homeRecsRotationRef.current = 0;
       setPreferences((prev) => {
         const merged: UserPreferences = {
           ...prev,
@@ -867,16 +939,16 @@ export default function App() {
         }
         return merged;
       });
-      const chips = buildHomeTasteChips(saved, watchHistory, searchHistory);
+      const chips = buildHomeTasteChips(saved, watchHistory, searchHistory, allPlaylistItems);
       if (chips.length > 0) {
-        fetchHomeRecommendations(chips[0], saved, watchHistory, searchHistory);
+        fetchHomeRecommendations(chips[0], saved, watchHistory, searchHistory, 0);
       } else {
         setHomeRecs([]);
         setActiveTasteChip(null);
       }
       showToast('Preferências musicais salvas.');
     },
-    [user, watchHistory, searchHistory, fetchHomeRecommendations, showToast]
+    [user, watchHistory, searchHistory, allPlaylistItems, fetchHomeRecommendations, showToast]
   );
 
   const searchMovies = useCallback(async (queryText: string) => {
@@ -1961,7 +2033,10 @@ export default function App() {
           <div className="order-1 flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setView('home')}
+              onClick={() => {
+                setSelectedChannel(null);
+                setView('home');
+              }}
               aria-label="CronosMusic - Início"
               className="flex items-center gap-2 whitespace-nowrap shrink-0 text-[#F4F5F7] transition-opacity hover:opacity-90"
             >
@@ -2083,7 +2158,10 @@ export default function App() {
           <div className="order-2 flex items-center gap-1.5 shrink-0 sm:order-3 sm:gap-2">
             <button
               type="button"
-              onClick={() => setView('settings')}
+              onClick={() => {
+                setSelectedChannel(null);
+                setView('settings');
+              }}
               aria-label="Ajustes de pulos"
               className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors lg:hidden ${
                 view === 'settings'
@@ -2152,6 +2230,7 @@ export default function App() {
                       key={item.id}
                       type="button"
                       onClick={() => {
+                        setSelectedChannel(null);
                         setView(item.id);
                         setMobileMenuOpen(false);
                       }}
@@ -2222,10 +2301,15 @@ export default function App() {
         >
           {selectedChannel ? (
             <ChannelView
-              channelName={selectedChannel}
+              channelName={selectedChannel.name}
+              seedVideoId={selectedChannel.videoId}
               onClose={() => setSelectedChannel(null)}
-              onPlayVideo={(video, folder) => {
+              onPlayVideo={(video, folder, queue) => {
                 setActivePlaylistQueue(null);
+                if (queue && queue.length > 0) {
+                  seedUpNextQueue(video.videoId, queue);
+                }
+                setSelectedChannel(null);
                 openVideo(video, folder || 'Música');
               }}
               onSaveToPlaylist={(video) => setPickerVideo(video)}
@@ -2237,6 +2321,7 @@ export default function App() {
             <HomeView
               musicPrefs={musicPrefs}
               playlists={playlists}
+              playlistItems={allPlaylistItems}
               watchHistory={watchHistory}
               searchHistory={searchHistory}
               recommendations={homeRecs}
@@ -2246,9 +2331,21 @@ export default function App() {
               isMobileOS={isMobileOS}
               activeVideoId={currentVideo?.videoId}
               onSaveMusicPrefs={handleSaveMusicPrefs}
-              onSelectTasteChip={(chip) => fetchHomeRecommendations(chip)}
+              onSelectTasteChip={(chip) => {
+                homeRecsRotationRef.current = 0;
+                fetchHomeRecommendations(chip, undefined, undefined, undefined, 0);
+              }}
               onRefreshRecommendations={() => {
-                if (activeTasteChip) fetchHomeRecommendations(activeTasteChip);
+                if (activeTasteChip) {
+                  homeRecsRotationRef.current += 1;
+                  fetchHomeRecommendations(
+                    activeTasteChip,
+                    undefined,
+                    undefined,
+                    undefined,
+                    homeRecsRotationRef.current
+                  );
+                }
               }}
               onPlayVideo={(video, folder) => {
                 setActivePlaylistQueue(null);
@@ -2274,6 +2371,7 @@ export default function App() {
               onOpenPlaylists={() => setView('playlists')}
               onPlayPlaylist={handlePlayPlaylistFromHome}
               onCreatePlaylistQuick={() => setView('playlists')}
+              onOpenChannel={(name, videoId) => setSelectedChannel({ name, videoId })}
               onNavigate={(target) => setView(target)}
             />
           )}
@@ -2391,6 +2489,7 @@ export default function App() {
                           openVideo(selected);
                         }}
                         onSaveToPlaylist={(selected) => setPickerVideo(selected)}
+                        onOpenChannel={(name, videoId) => setSelectedChannel({ name, videoId })}
                       />
                     ))}
                   </div>
@@ -2456,7 +2555,7 @@ export default function App() {
                     theaterMode={theaterMode}
                     minimized={view !== 'watch'}
                     hideMiniBar={showingAudioMiniBar}
-                    onOpenChannel={(name: string) => setSelectedChannel(name)}
+                    onOpenChannel={(name: string, videoId?: string) => setSelectedChannel({ name, videoId })}
                     onExpand={() => {
                       setView('watch');
                       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2555,6 +2654,7 @@ export default function App() {
                             }
                             openVideo(selected, 'Assistidos', !activePlaylistQueue);
                           }}
+                          onOpenChannel={(name, videoId) => setSelectedChannel({ name, videoId })}
                           compact
                         />
                       ))}
@@ -2770,6 +2870,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => {
+                    setSelectedChannel(null);
                     setView(item.id);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   }}

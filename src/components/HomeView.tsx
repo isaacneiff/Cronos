@@ -21,6 +21,7 @@ import {
 import type {
   MusicPreferences,
   Playlist,
+  PlaylistItem,
   SearchHistoryItem,
   VideoItem,
   WatchHistoryItem,
@@ -36,6 +37,7 @@ import {
 interface HomeViewProps {
   musicPrefs: MusicPreferences;
   playlists: Playlist[];
+  playlistItems?: PlaylistItem[];
   watchHistory: WatchHistoryItem[];
   searchHistory: SearchHistoryItem[];
   recommendations: VideoItem[];
@@ -52,6 +54,7 @@ interface HomeViewProps {
   onOpenPlaylists: () => void;
   onPlayPlaylist: (playlist: Playlist, shuffle: boolean) => void;
   onCreatePlaylistQuick: () => void;
+  onOpenChannel?: (channelName: string, videoId?: string) => void;
   onNavigate: (view: 'explore' | 'movies' | 'audio') => void;
 }
 
@@ -101,6 +104,7 @@ function TrackThumbnail({
 export function HomeView({
   musicPrefs,
   playlists,
+  playlistItems = [],
   watchHistory,
   searchHistory,
   recommendations,
@@ -117,10 +121,12 @@ export function HomeView({
   onOpenPlaylists,
   onPlayPlaylist,
   onCreatePlaylistQuick,
+  onOpenChannel,
   onNavigate,
 }: HomeViewProps) {
   const configured = hasMusicPreferences(musicPrefs);
-  const hasHistory = watchHistory.length > 0 || searchHistory.length > 0;
+  const hasHistory =
+    watchHistory.length > 0 || searchHistory.length > 0 || playlistItems.length > 0;
   const onboardingComplete = musicPrefs.onboardingDone || configured;
 
   const [editingPrefs, setEditingPrefs] = useState(!onboardingComplete);
@@ -140,13 +146,13 @@ export function HomeView({
   }, [onboardingComplete]);
 
   const insights = useMemo(
-    () => deriveYouTubeInsights(watchHistory, searchHistory),
-    [watchHistory, searchHistory]
+    () => deriveYouTubeInsights(watchHistory, searchHistory, playlistItems),
+    [watchHistory, searchHistory, playlistItems]
   );
 
   const tasteChips = useMemo<HomeTasteChip[]>(
-    () => buildHomeTasteChips(musicPrefs, watchHistory, searchHistory),
-    [musicPrefs, watchHistory, searchHistory]
+    () => buildHomeTasteChips(musicPrefs, watchHistory, searchHistory, playlistItems),
+    [musicPrefs, watchHistory, searchHistory, playlistItems]
   );
 
   const activeChip = useMemo(
@@ -696,19 +702,32 @@ export function HomeView({
                       </button>
 
                       <div className="mt-2.5 flex items-start justify-between gap-2 px-0.5">
-                        <button
-                          type="button"
-                          onClick={() => onPlayVideo(track, 'Música')}
-                          className="min-w-0 flex-1 text-left"
-                        >
-                          <h3 className="line-clamp-2 text-sm font-medium leading-snug text-[#F4F5F7]">
-                            {track.title}
-                          </h3>
-                          <p className="mt-1 truncate text-xs text-[#969BA8]">
-                            {track.channelName}
-                            {track.views ? ` · ${track.views}` : ''}
+                        <div className="min-w-0 flex-1 text-left">
+                          <button
+                            type="button"
+                            onClick={() => onPlayVideo(track, 'Música')}
+                            className="w-full text-left"
+                          >
+                            <h3 className="line-clamp-2 text-sm font-medium leading-snug text-[#F4F5F7] hover:text-white">
+                              {track.title}
+                            </h3>
+                          </button>
+                          <p className="mt-1 flex items-center gap-1 truncate text-xs text-[#969BA8]">
+                            {onOpenChannel && track.channelName ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenChannel(track.channelName, track.videoId)}
+                                className="truncate text-left transition-colors hover:text-[#F4F5F7] hover:underline"
+                                title={`Abrir canal de ${track.channelName}`}
+                              >
+                                {track.channelName}
+                              </button>
+                            ) : (
+                              <span className="truncate">{track.channelName}</span>
+                            )}
+                            {track.views ? <span className="shrink-0">· {track.views}</span> : null}
                           </p>
-                        </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => onSaveToPlaylist(track)}
@@ -848,27 +867,47 @@ export function HomeView({
                     isCurrent ? 'bg-[#E5484D]/[0.06]' : ''
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onPlayVideo(video, item.folder)}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                  >
-                    <div className="relative h-11 w-16 shrink-0 overflow-hidden rounded-md bg-[#0C0D10]">
+                  <div className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                    <button
+                      type="button"
+                      onClick={() => onPlayVideo(video, item.folder)}
+                      aria-label={`Ouvir ${item.title}`}
+                      className="relative h-11 w-16 shrink-0 overflow-hidden rounded-md bg-[#0C0D10]"
+                    >
                       <TrackThumbnail
                         src={item.thumbnail}
                         alt={item.title}
                         className="h-full w-full object-cover"
                       />
-                    </div>
+                    </button>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-[#F4F5F7]">{item.title}</p>
-                      <p className="truncate text-xs text-[#969BA8]">
-                        {item.channelName}
-                        {item.folder ? ` · ${item.folder}` : ''}
-                        {item.duration ? ` · ${item.duration}` : ''}
+                      <button
+                        type="button"
+                        onClick={() => onPlayVideo(video, item.folder)}
+                        className="w-full text-left"
+                      >
+                        <p className="truncate text-sm font-medium text-[#F4F5F7] hover:text-white">
+                          {item.title}
+                        </p>
+                      </button>
+                      <p className="flex items-center gap-1 truncate text-xs text-[#969BA8]">
+                        {onOpenChannel && item.channelName ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenChannel(item.channelName, item.videoId)}
+                            className="truncate text-left transition-colors hover:text-[#F4F5F7] hover:underline"
+                            title={`Abrir canal de ${item.channelName}`}
+                          >
+                            {item.channelName}
+                          </button>
+                        ) : (
+                          <span className="truncate">{item.channelName}</span>
+                        )}
+                        {item.folder ? <span className="shrink-0">· {item.folder}</span> : null}
+                        {item.duration ? <span className="shrink-0">· {item.duration}</span> : null}
                       </p>
                     </div>
-                  </button>
+                  </div>
                   <button
                     type="button"
                     onClick={() => onSaveToPlaylist(video)}

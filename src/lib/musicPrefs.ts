@@ -1,6 +1,8 @@
 import type {
   MusicPreferences,
+  PlaylistItem,
   SearchHistoryItem,
+  VideoItem,
   WatchHistoryItem,
 } from '../types';
 import { extractYouTubeVideoId } from './validation';
@@ -154,6 +156,85 @@ export interface YouTubeConsumptionInsights {
   suggestedGenreIds: string[];
 }
 
+export interface TasteRecommendationPlan {
+  relatedSeedIds: string[];
+  queries: string[];
+}
+
+function isGenericChannelName(name: string): boolean {
+  const cleaned = cleanArtistOrChannelName(name || '');
+  return !cleaned || /^canal do youtube$/i.test(cleaned) || /^youtube$/i.test(cleaned);
+}
+
+function pickRotated<T>(items: T[], offset: number, count: number): T[] {
+  if (items.length === 0 || count <= 0) return [];
+  const start = ((offset % items.length) + items.length) % items.length;
+  const out: T[] = [];
+  const limit = Math.min(count, items.length);
+  for (let i = 0; i < limit; i++) {
+    out.push(items[(start + i) % items.length]);
+  }
+  return out;
+}
+
+function pickDiverseSeedVideos(
+  candidates: Array<{ videoId: string; channelName: string; title: string }>,
+  offset: number,
+  maxSeeds: number
+): string[] {
+  if (candidates.length === 0 || maxSeeds <= 0) return [];
+
+  // Deduplicate by videoId while preserving preference-ranked order
+  const uniqueTracks: Array<{ videoId: string; channelKey: string }> = [];
+  const seenIds = new Set<string>();
+  for (const c of candidates) {
+    if (!c.videoId || seenIds.has(c.videoId)) continue;
+    seenIds.add(c.videoId);
+    const cleaned = cleanArtistOrChannelName(c.channelName || '').toLowerCase();
+    uniqueTracks.push({
+      videoId: c.videoId,
+      channelKey: cleaned && !isGenericChannelName(cleaned) ? cleaned : c.videoId,
+    });
+  }
+  if (uniqueTracks.length === 0) return [];
+
+  // Group into round-robin order across distinct artists so seeds cover variety from user's own taste
+  const byArtist = new Map<string, string[]>();
+  for (const t of uniqueTracks) {
+    const arr = byArtist.get(t.channelKey);
+    if (arr) arr.push(t.videoId);
+    else byArtist.set(t.channelKey, [t.videoId]);
+  }
+  const artistBuckets = Array.from(byArtist.values());
+  const interleaved: Array<{ videoId: string; bucketIdx: number }> = [];
+  const maxDepth = artistBuckets.reduce((m, b) => Math.max(m, b.length), 0);
+  for (let depth = 0; depth < maxDepth; depth++) {
+    for (let bIdx = 0; bIdx < artistBuckets.length; bIdx++) {
+      const id = artistBuckets[bIdx][depth];
+      if (id) interleaved.push({ videoId: id, bucketIdx: bIdx });
+    }
+  }
+
+  const start = ((offset % interleaved.length) + interleaved.length) % interleaved.length;
+  const seeds: string[] = [];
+  const usedBuckets = new Set<number>();
+
+  // Pass 1: pick seeds from distinct artists the user listens to
+  for (let i = 0; i < interleaved.length && seeds.length < maxSeeds; i++) {
+    const entry = interleaved[(start + i) % interleaved.length];
+    if (usedBuckets.has(entry.bucketIdx)) continue;
+    usedBuckets.add(entry.bucketIdx);
+    seeds.push(entry.videoId);
+  }
+  // Pass 2: fill remaining slots if user only has 1 artist so far
+  for (let i = 0; i < interleaved.length && seeds.length < maxSeeds; i++) {
+    const entry = interleaved[(start + i) % interleaved.length];
+    if (seeds.includes(entry.videoId)) continue;
+    seeds.push(entry.videoId);
+  }
+  return seeds;
+}
+
 export function cleanArtistOrChannelName(raw: string): string {
   return raw
     .replace(/\s*-\s*Topic$/i, '')
@@ -230,7 +311,8 @@ export function hasMusicPreferences(prefs: MusicPreferences): boolean {
 
 export function deriveYouTubeInsights(
   watchHistory: WatchHistoryItem[],
-  searchHistory: SearchHistoryItem[]
+  searchHistory: SearchHistoryItem[],
+  playlistItems: PlaylistItem[] = []
 ): YouTubeConsumptionInsights {
   const scoreTrack = (item: WatchHistoryItem): number => {
     const favBoost = item.favorite ? 12 : 0;
@@ -250,7 +332,7 @@ export function deriveYouTubeInsights(
 
   for (const item of watchHistory) {
     const cleaned = cleanArtistOrChannelName(item.channelName || '');
-    if (!cleaned || /^canal do youtube$/i.test(cleaned) || /^youtube$/i.test(cleaned)) continue;
+    if (isGenericChannelName(cleaned)) continue;
     const key = cleaned.toLowerCase();
     const prev = artistMap.get(key);
     const weight = scoreTrack(item);
@@ -269,9 +351,30 @@ export function deriveYouTubeInsights(
     }
   }
 
+  // Incorporate artists from user's saved playlists as a strong explicit taste signal
+  for (const pItem of playlistItems) {
+    const cleaned = cleanArtistOrChannelName(pItem.channelName || '');
+    if (isGenericChannelName(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    const prev = artistMap.get(key);
+    const playlistWeight = 6;
+    if (prev) {
+      prev.score += playlistWeight;
+      prev.favorite = true;
+    } else {
+      artistMap.set(key, {
+        name: cleaned,
+        score: playlistWeight,
+        plays: 1,
+        favorite: false,
+        sampleTitle: pItem.title,
+      });
+    }
+  }
+
   const topArtists = Array.from(artistMap.values())
     .sort((a, b) => b.score - a.score)
-    .slice(0, 10)
+    .slice(0, 14)
     .map(({ name, plays, favorite, sampleTitle }) => ({
       name,
       plays,
@@ -294,11 +397,12 @@ export function deriveYouTubeInsights(
     if (seenTopics.has(key)) continue;
     seenTopics.add(key);
     topSearchTopics.push(clean.slice(0, 50));
-    if (topSearchTopics.length >= 8) break;
+    if (topSearchTopics.length >= 10) break;
   }
 
   const corpus = [
     ...watchHistory.slice(0, 40).map((w) => `${w.title} ${w.channelName}`.toLowerCase()),
+    ...playlistItems.slice(0, 40).map((p) => `${p.title} ${p.channelName}`.toLowerCase()),
     ...topSearchTopics.map((t) => t.toLowerCase()),
   ].join(' | ');
 
@@ -319,11 +423,13 @@ export function deriveYouTubeInsights(
 export function buildHomeTasteChips(
   musicPrefs: MusicPreferences,
   watchHistory: WatchHistoryItem[],
-  searchHistory: SearchHistoryItem[]
+  searchHistory: SearchHistoryItem[],
+  playlistItems: PlaylistItem[] = []
 ): HomeTasteChip[] {
-  const insights = deriveYouTubeInsights(watchHistory, searchHistory);
+  const insights = deriveYouTubeInsights(watchHistory, searchHistory, playlistItems);
   const configured = hasMusicPreferences(musicPrefs);
-  const hasHistory = watchHistory.length > 0 || searchHistory.length > 0;
+  const hasHistory =
+    watchHistory.length > 0 || searchHistory.length > 0 || playlistItems.length > 0;
   if (!configured && !hasHistory) return [];
 
   const chips: HomeTasteChip[] = [];
@@ -335,10 +441,10 @@ export function buildHomeTasteChips(
     key: 'auto:mix',
     hint:
       configured && hasHistory
-        ? 'Mistura seus gostos salvos, artistas ouvidos e o que você consome no YouTube.'
+        ? 'Feito com base nas músicas, playlists, artistas e estilos que você realmente ouve.'
         : configured
-          ? 'Seleção montada a partir dos seus estilos e artistas favoritos.'
-          : 'Baseado nos canais, músicas e temas que você consome no YouTube.',
+          ? 'Seleção montada exclusivamente a partir dos seus estilos e artistas favoritos.'
+          : 'Músicas relacionadas diretamente ao que você já escutou e pesquisou aqui.',
   });
 
   if (watchHistory.length > 0) {
@@ -420,113 +526,183 @@ export function buildHomeTasteChips(
   return chips;
 }
 
+export function isCleanRecommendationTrack(video: VideoItem): boolean {
+  // Block compilation playlists / 1-hour mixes / Shorts from appearing in music FY
+  if (video.durationSeconds > 10 * 60) return false;
+  if (video.durationSeconds > 0 && video.durationSeconds < 55) return false;
+  const titleLower = (video.title || '').toLowerCase();
+  const channelLower = (video.channelName || '').toLowerCase();
+  if (
+    /\b(mix\s*musica|musica\s*mix|non[\s-]?stop|megamix|pot[\s-]?pourri|playlist|compilation|colet[aâ]nea|compilado|viejitas|relaxation|relaxing|study\s*music|sleep\s*music|background\s*music|full\s*album|[aá]lbum\s*completo|setlist|dj\s*set|1\s*h(?:ora|our)?|2\s*h(?:oras|ours)?|3\s*h(?:oras|ours)?|horas?|hours?|24\/7|podcast|entrevista|interview|react(?:ion|ing)?|rea[cç][aã]o|review|cr[ií]tica|making\s*of|behind\s*the\s*scenes|bastidores|teaser|trailer|shorts?|#shorts?|show\s*completo|top\s*\d+|as\s*\d+\s*melhores|grandes\s*[eé]xitos|best\s*of\s*\d{4})\b/i.test(
+      titleLower
+    )
+  ) {
+    return false;
+  }
+  if (
+    /\b(quiet\s*relaxation|relaxation|relaxing\s*music|music\s*mix|hits\s*mix|best\s*songs|nonstop|compilation|viejitas|study\s*beats|sleep\s*music)\b/i.test(
+      channelLower
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function buildTasteRecommendationPlan(
+  chip: Pick<HomeTasteChip, 'type' | 'value'>,
+  musicPrefs: MusicPreferences,
+  watchHistory: WatchHistoryItem[],
+  searchHistory: SearchHistoryItem[],
+  playlistItems: PlaylistItem[] = [],
+  rotationOffset = 0
+): TasteRecommendationPlan {
+  const insights = deriveYouTubeInsights(watchHistory, searchHistory, playlistItems);
+  const allSeedTracks: Array<{ videoId: string; channelName: string; title: string }> = [
+    ...insights.mostListenedTracks,
+    ...playlistItems,
+  ];
+  const uniqueArtistList = Array.from(
+    new Map(
+      [
+        ...insights.topArtists.map((a) => a.name),
+        ...musicPrefs.artists,
+      ]
+        .filter((name) => name && !isGenericChannelName(name))
+        .map((name) => [cleanArtistOrChannelName(name).toLowerCase(), cleanArtistOrChannelName(name)])
+    ).values()
+  );
+
+  // NOTE: Never append words like "parecidas" or "mix" to queries — YouTube matches 1-hour spam compilations!
+  if (chip.type === 'artist' || chip.type === 'yt-artist') {
+    const clean = cleanArtistOrChannelName(chip.value);
+    const needle = clean.toLowerCase();
+    const matchingSeeds = allSeedTracks.filter(
+      (t) =>
+        cleanArtistOrChannelName(t.channelName).toLowerCase().includes(needle) ||
+        t.title.toLowerCase().includes(needle)
+    );
+    const relatedSeedIds = pickDiverseSeedVideos(matchingSeeds, rotationOffset, 1);
+    const variants = [
+      [clean, `${clean} official audio`],
+      [clean, `${clean} feat`],
+      [`${clean} ao vivo`, `${clean} clipe oficial`],
+    ];
+    const picked = variants[((rotationOffset % variants.length) + variants.length) % variants.length];
+    return {
+      relatedSeedIds,
+      queries: picked,
+    };
+  }
+
+  if (chip.type === 'yt-search') {
+    const topic = chip.value.trim();
+    if (!topic) return { relatedSeedIds: [], queries: [] };
+    return {
+      relatedSeedIds: [],
+      queries: [topic],
+    };
+  }
+
+  if (chip.type === 'genre') {
+    const meta = getGenreOption(chip.value);
+    const base = meta?.searchQuery || `${chip.value}`;
+    const matchingSeeds = meta
+      ? allSeedTracks.filter((t) => {
+          const hay = `${t.title} ${t.channelName}`.toLowerCase();
+          return meta.keywords.some((kw) => hay.includes(kw));
+        })
+      : [];
+    const relatedSeedIds = pickDiverseSeedVideos(matchingSeeds, rotationOffset, 1);
+    return {
+      relatedSeedIds,
+      queries: relatedSeedIds.length > 0 ? [] : [base],
+    };
+  }
+
+  if (chip.type === 'played') {
+    const relatedSeedIds = pickDiverseSeedVideos(insights.mostListenedTracks, rotationOffset, 2);
+    const queries: string[] = [];
+    if (relatedSeedIds.length === 0) {
+      const rotatedArtists = pickRotated(uniqueArtistList, rotationOffset, 1);
+      if (rotatedArtists[0]) queries.push(rotatedArtists[0]);
+    } else {
+      const rotatedArtist = pickRotated(uniqueArtistList, rotationOffset, 1)[0];
+      if (rotatedArtist) queries.push(rotatedArtist);
+    }
+    return {
+      relatedSeedIds,
+      queries: Array.from(new Set(queries.filter(Boolean))).slice(0, 1),
+    };
+  }
+
+  if (chip.type === 'yt-related') {
+    const relatedSeedIds = pickDiverseSeedVideos(allSeedTracks, rotationOffset, 2);
+    const queries: string[] = [];
+    if (relatedSeedIds.length === 0) {
+      const rotatedTopic = pickRotated(insights.topSearchTopics, rotationOffset, 1)[0];
+      if (rotatedTopic) queries.push(rotatedTopic);
+    }
+    return {
+      relatedSeedIds,
+      queries,
+    };
+  }
+
+  // 'mix' ("Tudo para você"):
+  // Strongly driven by YouTube Music Radio Mix (RD{videoId}) of the user's OWN listened songs & playlists!
+  // Only adds clean exact artist queries (NO "parecidas"/"mix"/"melhores" compilation triggers).
+  const relatedSeedIds = pickDiverseSeedVideos(allSeedTracks, rotationOffset, 3);
+  const queries: string[] = [];
+
+  // Only add direct artist search queries when we have few seed tracks or user explicitly saved artists
+  if (relatedSeedIds.length < 2 && musicPrefs.artists.length > 0) {
+    const savedArtist = pickRotated(musicPrefs.artists, rotationOffset, 1)[0];
+    if (savedArtist) queries.push(savedArtist);
+  }
+
+  if (relatedSeedIds.length === 0) {
+    if (uniqueArtistList.length > 0) {
+      const pickedArtists = pickRotated(uniqueArtistList, rotationOffset, 2);
+      queries.push(...pickedArtists);
+    } else if (musicPrefs.genres.length > 0) {
+      const gId = pickRotated(musicPrefs.genres, rotationOffset, 1)[0];
+      const g = getGenreOption(gId);
+      if (g) queries.push(g.searchQuery);
+    } else if (insights.topSearchTopics.length > 0) {
+      const topic = pickRotated(insights.topSearchTopics, rotationOffset, 1)[0];
+      if (topic) queries.push(topic);
+    }
+  } else {
+    // Supplement with 1 clean query from the user's own top artist (different from primary seed when possible)
+    const rotatedArtist = pickRotated(uniqueArtistList, rotationOffset + 1, 1)[0];
+    if (rotatedArtist) {
+      queries.push(rotatedArtist);
+    }
+  }
+
+  return {
+    relatedSeedIds,
+    queries: Array.from(new Set(queries.filter(Boolean))).slice(0, 2),
+  };
+}
+
 export function buildQueriesForTasteChip(
   chip: Pick<HomeTasteChip, 'type' | 'value'>,
   musicPrefs: MusicPreferences,
   watchHistory: WatchHistoryItem[],
-  searchHistory: SearchHistoryItem[]
+  searchHistory: SearchHistoryItem[],
+  playlistItems: PlaylistItem[] = [],
+  rotationOffset = 0
 ): string[] {
-  const insights = deriveYouTubeInsights(watchHistory, searchHistory);
-
-  if (chip.type === 'artist') {
-    return [`${chip.value} música`, `${chip.value} melhores músicas`];
-  }
-
-  if (chip.type === 'yt-artist') {
-    const clean = cleanArtistOrChannelName(chip.value);
-    return [`${clean} músicas e vídeos`, `${clean} parecidas mix`];
-  }
-
-  if (chip.type === 'yt-search') {
-    return [chip.value];
-  }
-
-  if (chip.type === 'genre') {
-    const base = getGenreOption(chip.value)?.searchQuery || `${chip.value} música`;
-    const firstHistoryArtist = insights.topArtists[0]?.name;
-    return firstHistoryArtist ? [base] : [base];
-  }
-
-  if (chip.type === 'played') {
-    const queries: string[] = [];
-    const topTrack = insights.mostListenedTracks[0];
-    if (topTrack) {
-      const cleanChannel = cleanArtistOrChannelName(topTrack.channelName);
-      const shortTitle = topTrack.title.replace(/\([^)]*\)|\[[^\]]*\]/g, '').trim().slice(0, 45);
-      if (cleanChannel && !/^canal do youtube$/i.test(cleanChannel)) {
-        queries.push(`${cleanChannel} músicas parecidas mix`);
-      } else if (shortTitle) {
-        queries.push(`${shortTitle} mix músicas parecidas`);
-      }
-    }
-    if (insights.topArtists[1]) {
-      queries.push(`${insights.topArtists[1].name} músicas`);
-    } else if (musicPrefs.artists[0]) {
-      queries.push(`${musicPrefs.artists[0]} música`);
-    } else if (musicPrefs.genres[0]) {
-      queries.push(getGenreOption(musicPrefs.genres[0])?.searchQuery || `${musicPrefs.genres[0]} música`);
-    }
-    return queries.slice(0, 2);
-  }
-
-  if (chip.type === 'yt-related') {
-    const queries: string[] = [];
-    if (insights.topArtists[0]) {
-      queries.push(`${insights.topArtists[0].name} músicas e vídeos relacionados`);
-    }
-    if (insights.topSearchTopics[0]) {
-      queries.push(insights.topSearchTopics[0]);
-    } else if (insights.topArtists[1]) {
-      queries.push(`${insights.topArtists[1].name} mix`);
-    } else if (insights.mostListenedTracks[0]) {
-      const shortTitle = insights.mostListenedTracks[0].title
-        .replace(/\([^)]*\)|\[[^\]]*\]/g, '')
-        .trim()
-        .slice(0, 45);
-      if (shortTitle) queries.push(`${shortTitle} relacionados`);
-    }
-    return Array.from(new Set(queries.filter(Boolean))).slice(0, 2);
-  }
-
-  // 'mix': blend user's saved preferences + consumed YouTube artists & searches + fresh diversity discoveries
-  const queries: string[] = [];
-  if (musicPrefs.artists.length > 0) {
-    queries.push(`${musicPrefs.artists[0]} música`);
-  } else if (musicPrefs.genres.length > 0) {
-    const g = getGenreOption(musicPrefs.genres[0]);
-    queries.push(g?.searchQuery || `${musicPrefs.genres[0]} música`);
-  }
-
-  if (insights.topArtists.length > 0) {
-    const candidate = insights.topArtists.find(
-      (a) => !musicPrefs.artists.some((s) => s.toLowerCase() === a.name.toLowerCase())
-    ) || insights.topArtists[0];
-    if (candidate) {
-      queries.push(`${candidate.name} músicas`);
-    }
-  } else if (insights.topSearchTopics.length > 0) {
-    queries.push(insights.topSearchTopics[0]);
-  } else if (musicPrefs.genres.length > 1) {
-    const g2 = getGenreOption(musicPrefs.genres[1]);
-    if (g2) queries.push(g2.searchQuery);
-  } else if (musicPrefs.artists.length > 1) {
-    queries.push(`${musicPrefs.artists[1]} música`);
-  }
-
-  // Inject fresh diversity discovery queries to prevent repetition
-  const discoveryPool = [
-    'novas descobertas musicais 2026',
-    'lofi chill relax beat',
-    'indie rock session live',
-    'mpb acustico hits',
-    'synthwave retrowave mix',
-    'acoustic session live',
-    'top global hits radio',
-  ];
-  const randomDiscovery = discoveryPool[Math.floor(Math.random() * discoveryPool.length)];
-  queries.push(randomDiscovery);
-
-  return Array.from(new Set(queries.filter(Boolean))).slice(0, 3);
+  return buildTasteRecommendationPlan(
+    chip,
+    musicPrefs,
+    watchHistory,
+    searchHistory,
+    playlistItems,
+    rotationOffset
+  ).queries;
 }
 
 export function buildQueryFromPreferenceChip(chip: { type: 'genre' | 'artist'; value: string }): string {

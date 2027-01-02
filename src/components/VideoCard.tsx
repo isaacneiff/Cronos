@@ -6,20 +6,28 @@ interface VideoCardProps {
   video: VideoItem;
   onSelect: (video: VideoItem) => void;
   onSaveToPlaylist?: (video: VideoItem) => void;
+  onOpenChannel?: (channelName: string, videoId?: string) => void;
   compact?: boolean;
 }
 
-export function VideoCard({ video, onSelect, onSaveToPlaylist, compact = false }: VideoCardProps) {
+export function VideoCard({
+  video,
+  onSelect,
+  onSaveToPlaylist,
+  onOpenChannel,
+  compact = false,
+}: VideoCardProps) {
   const [imgError, setImgError] = useState(false);
 
   if (compact) {
     return (
-      <button
-        type="button"
-        onClick={() => onSelect(video)}
-        className="group flex w-full items-start gap-3 rounded-lg p-2 text-left transition-colors hover:bg-[#1E222B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5484D]"
-      >
-        <div className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-[#181B22]">
+      <div className="group flex w-full items-start gap-3 rounded-lg p-2 text-left transition-colors hover:bg-[#1E222B]">
+        <button
+          type="button"
+          onClick={() => onSelect(video)}
+          aria-label={`Reproduzir ${video.title}`}
+          className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-[#181B22] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5484D]"
+        >
           {!imgError ? (
             <img
               src={video.thumbnail}
@@ -39,19 +47,36 @@ export function VideoCard({ video, onSelect, onSaveToPlaylist, compact = false }
               {video.duration}
             </span>
           )}
-        </div>
+        </button>
         <div className="min-w-0 flex-1">
-          <h3 className="line-clamp-2 font-display text-[13px] leading-snug font-semibold text-[#F4F5F7] group-hover:text-white">
-            {video.title}
-          </h3>
-          <p className="mt-1 truncate text-xs text-[#969BA8]">{video.channelName}</p>
+          <button
+            type="button"
+            onClick={() => onSelect(video)}
+            className="w-full text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5484D]"
+          >
+            <h3 className="line-clamp-2 font-display text-[13px] leading-snug font-semibold text-[#F4F5F7] group-hover:text-white">
+              {video.title}
+            </h3>
+          </button>
+          {onOpenChannel && video.channelName ? (
+            <button
+              type="button"
+              onClick={() => onOpenChannel(video.channelName, video.videoId)}
+              className="mt-1 block max-w-full truncate text-left text-xs text-[#969BA8] transition-colors hover:text-[#F4F5F7] hover:underline"
+              title={`Abrir canal de ${video.channelName}`}
+            >
+              {video.channelName}
+            </button>
+          ) : (
+            <p className="mt-1 truncate text-xs text-[#969BA8]">{video.channelName}</p>
+          )}
           {(video.views || video.publishedTime) && (
             <p className="mt-0.5 truncate text-[11px] text-[#666C7A]">
               {[video.views, video.publishedTime].filter(Boolean).join(' · ')}
             </p>
           )}
         </div>
-      </button>
+      </div>
     );
   }
 
@@ -95,7 +120,18 @@ export function VideoCard({ video, onSelect, onSaveToPlaylist, compact = false }
 
       <div className="mt-1.5 flex items-center justify-between gap-2">
         <div className="min-w-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-[#969BA8]">
-          <span className="truncate">{video.channelName}</span>
+          {onOpenChannel && video.channelName ? (
+            <button
+              type="button"
+              onClick={() => onOpenChannel(video.channelName, video.videoId)}
+              className="truncate text-left transition-colors hover:text-[#F4F5F7] hover:underline"
+              title={`Abrir canal de ${video.channelName}`}
+            >
+              {video.channelName}
+            </button>
+          ) : (
+            <span className="truncate">{video.channelName}</span>
+          )}
           {video.views && (
             <>
               <span aria-hidden="true" className="text-[#666C7A]">
