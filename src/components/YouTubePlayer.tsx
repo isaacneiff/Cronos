@@ -161,6 +161,7 @@ interface YouTubePlayerProps {
   mediaSessionActive?: boolean;
   onPlaybackStart?: () => void;
   onOpenLocalAudio?: () => void;
+  onOpenChannel?: (channelName: string) => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -199,6 +200,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
     mediaSessionActive = true,
     onPlaybackStart,
     onOpenLocalAudio,
+    onOpenChannel,
   },
   ref
 ) {
@@ -266,109 +268,7 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
   const [downloadingCover, setDownloadingCover] = useState(false);
   const [coverDownloaded, setCoverDownloaded] = useState(false);
   const [downloadLinkCopied, setDownloadLinkCopied] = useState(false);
-  const [pipActive, setPipActive] = useState(false);
-  const pipWindowRef = useRef<Window | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
-
-  const handleOpenScreenOverlayPiP = async () => {
-    if (typeof window === 'undefined') return;
-    const docPip = (
-      window as unknown as {
-        documentPictureInPicture?: {
-          requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
-        };
-      }
-    ).documentPictureInPicture;
-
-    if (docPip) {
-      try {
-        const width = 380;
-        const height = musicMode ? 230 : 260;
-        const pWin = await docPip.requestWindow({ width, height });
-        pipWindowRef.current = pWin;
-        setPipActive(true);
-
-        const style = pWin.document.createElement('style');
-        style.textContent = `
-          body { background: #0C0D10; color: #F4F5F7; font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 12px; display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; justify-content: space-between; user-select: none; }
-          .card { display: flex; gap: 12px; align-items: center; }
-          img { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; background: #181B22; flex-shrink: 0; }
-          h3 { font-size: 13px; font-weight: 600; margin: 0 0 2px 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-          p { font-size: 11px; color: #969BA8; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .controls { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 8px; }
-          button { background: #181B22; color: #F4F5F7; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 6px 10px; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
-          button:hover { background: #222631; }
-          button.primary { background: #E5484D; color: white; border: none; }
-          button.primary:hover { background: #EF5A5F; }
-          .time { font-family: monospace; font-size: 11px; color: #D1D5DB; margin-top: 4px; tabular-nums: true; }
-        `;
-        pWin.document.head.appendChild(style);
-
-        const updatePipContent = () => {
-          if (pWin.closed) {
-            setPipActive(false);
-            pipWindowRef.current = null;
-            return;
-          }
-          let root = pWin.document.getElementById('pip-root');
-          if (!root) {
-            root = pWin.document.createElement('div');
-            root.id = 'pip-root';
-            pWin.document.body.appendChild(root);
-          }
-          const thumb = video.thumbnail || `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`;
-          const curT = formatTime(currentTime);
-          const durT = duration > 0 ? formatTime(duration) : video.duration || '--:--';
-
-          root.innerHTML = `
-            <div class="card">
-              <img src="${thumb}" referrerpolicy="no-referrer" />
-              <div style="min-width:0; flex:1;">
-                <h3>${video.title}</h3>
-                <p>${video.channelName}</p>
-                <div class="time">${curT} / ${durT}</div>
-              </div>
-            </div>
-            <div class="controls">
-              <button id="pip-prev" title="Anterior">⏮</button>
-              <button id="pip-rew" title="-10s">⏪ -10s</button>
-              <button id="pip-play" class="primary">${isPlaying ? '⏸ Pausa' : '▶ Play'}</button>
-              <button id="pip-fwd" title="+10s">+10s ⏩</button>
-              <button id="pip-next" title="Próxima">⏭</button>
-            </div>
-          `;
-
-          pWin.document.getElementById('pip-prev')?.addEventListener('click', () => {
-            if (hasPrev) onPrevVideo?.();
-            else handleSeekTo(0);
-          });
-          pWin.document.getElementById('pip-rew')?.addEventListener('click', () => handleSeekBy(-10));
-          pWin.document.getElementById('pip-play')?.addEventListener('click', () => handleTogglePlay());
-          pWin.document.getElementById('pip-fwd')?.addEventListener('click', () => handleSeekBy(10));
-          pWin.document.getElementById('pip-next')?.addEventListener('click', () => onNextVideo?.());
-        };
-
-        updatePipContent();
-        const interval = window.setInterval(updatePipContent, 500);
-
-        pWin.addEventListener(
-          'unload',
-          () => {
-            window.clearInterval(interval);
-            setPipActive(false);
-            pipWindowRef.current = null;
-          },
-          { once: true }
-        );
-      } catch (err) {
-        console.error('Document PiP error:', err);
-      }
-    } else {
-      alert(
-        'A sobreposição de tela flutuante (Document Picture-in-Picture) requer Google Chrome ou Microsoft Edge no Windows.'
-      );
-    }
-  };
 
   const allSegments = useMemo(() => {
     return [...sponsorSegments, ...customSegments].sort((a, b) => a.startTime - b.startTime);
@@ -1775,20 +1675,6 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, YouTubePlayerProps>
           >
             <Headphones className="h-3.5 w-3.5" />
             {musicMode ? 'Modo música ativo' : 'Modo música'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenScreenOverlayPiP}
-            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors sm:min-h-[36px] whitespace-nowrap shrink-0 ${
-              pipActive
-                ? 'bg-emerald-500/20 text-emerald-300'
-                : 'bg-[#181B22] text-[#F4F5F7] hover:bg-[#1E222B]'
-            }`}
-            title="Abrir sobreposição de tela flutuante (Picture-in-Picture no Windows/Mac)"
-          >
-            <Maximize2 className="h-3.5 w-3.5 text-[#E5484D]" />
-            {pipActive ? 'PiP Flutuante Ativo' : 'Sobreposição PiP'}
           </button>
 
           {onToggleAutoPlay && (

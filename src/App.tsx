@@ -92,6 +92,7 @@ import { AudioPlayerView } from './components/AudioPlayerView';
 import { PlaylistsView } from './components/PlaylistsView';
 import { PlaylistPickerModal } from './components/PlaylistPickerModal';
 import { HomeView } from './components/HomeView';
+import { ChannelView } from './components/ChannelView';
 import { isPhoneOrTabletOS } from './lib/device';
 import { CronosLogo } from './components/CronosLogo';
 import {
@@ -136,6 +137,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const [view, setView] = useState<AppView>('home');
+  const [selectedChannel, setSelectedChannel] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
 
@@ -803,11 +805,16 @@ export default function App() {
         // Round-robin interleave and deduplicate so blended filters stay varied
         const merged: VideoItem[] = [];
         const seen = new Set<string>();
+        const currentWatch = overrideWatch || watchHistory;
+        const historyVideoIds = new Set(currentWatch.map((w) => w.videoId));
         const maxLen = buckets.reduce((m, b) => Math.max(m, b.length), 0);
         for (let idx = 0; idx < maxLen && merged.length < 16; idx++) {
           for (const bucket of buckets) {
             const v = bucket[idx];
             if (v && !seen.has(v.videoId)) {
+              if (chip.type !== 'played' && historyVideoIds.has(v.videoId)) {
+                continue; // Skip already listened songs to diversify FY feed
+              }
               seen.add(v.videoId);
               merged.push(v);
               if (merged.length >= 16) break;
@@ -2213,7 +2220,20 @@ export default function App() {
             hasAnyMiniBar ? 'main-pb-mobile-audio' : 'main-pb-mobile'
           }`}
         >
-          {view === 'home' && (
+          {selectedChannel ? (
+            <ChannelView
+              channelName={selectedChannel}
+              onClose={() => setSelectedChannel(null)}
+              onPlayVideo={(video, folder) => {
+                setActivePlaylistQueue(null);
+                openVideo(video, folder || 'Música');
+              }}
+              onSaveToPlaylist={(video) => setPickerVideo(video)}
+              watchHistory={watchHistory}
+            />
+          ) : (
+            <>
+              {view === 'home' && (
             <HomeView
               musicPrefs={musicPrefs}
               playlists={playlists}
@@ -2436,6 +2456,7 @@ export default function App() {
                     theaterMode={theaterMode}
                     minimized={view !== 'watch'}
                     hideMiniBar={showingAudioMiniBar}
+                    onOpenChannel={(name: string) => setSelectedChannel(name)}
                     onExpand={() => {
                       setView('watch');
                       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2647,6 +2668,8 @@ export default function App() {
 
           {view === 'settings' && (
             <SettingsView preferences={preferences} onUpdate={handleUpdatePreferences} />
+          )}
+            </>
           )}
         </main>
       </div>

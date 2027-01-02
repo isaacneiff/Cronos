@@ -488,7 +488,7 @@ export function buildQueriesForTasteChip(
     return Array.from(new Set(queries.filter(Boolean))).slice(0, 2);
   }
 
-  // 'mix': blend user's saved preferences + consumed YouTube artists & searches
+  // 'mix': blend user's saved preferences + consumed YouTube artists & searches + fresh diversity discoveries
   const queries: string[] = [];
   if (musicPrefs.artists.length > 0) {
     queries.push(`${musicPrefs.artists[0]} música`);
@@ -513,7 +513,20 @@ export function buildQueriesForTasteChip(
     queries.push(`${musicPrefs.artists[1]} música`);
   }
 
-  return Array.from(new Set(queries.filter(Boolean))).slice(0, 2);
+  // Inject fresh diversity discovery queries to prevent repetition
+  const discoveryPool = [
+    'novas descobertas musicais 2026',
+    'lofi chill relax beat',
+    'indie rock session live',
+    'mpb acustico hits',
+    'synthwave retrowave mix',
+    'acoustic session live',
+    'top global hits radio',
+  ];
+  const randomDiscovery = discoveryPool[Math.floor(Math.random() * discoveryPool.length)];
+  queries.push(randomDiscovery);
+
+  return Array.from(new Set(queries.filter(Boolean))).slice(0, 3);
 }
 
 export function buildQueryFromPreferenceChip(chip: { type: 'genre' | 'artist'; value: string }): string {
