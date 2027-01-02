@@ -600,17 +600,18 @@ function isCleanSingleSongTrack(video: VideoResult): boolean {
   // Reject Shorts and long compilation/mix/podcast videos (only single songs ~1-10 min)
   if (video.durationSeconds > 10 * 60) return false;
   if (video.durationSeconds > 0 && video.durationSeconds < 55) return false;
+  if (video.duration && /^\d{1,2}:\d{2}:\d{2}$/.test(video.duration.trim())) return false;
   const titleLower = (video.title || '').toLowerCase();
   const channelLower = (video.channelName || '').toLowerCase();
   if (
-    /\b(mix\s*musica|musica\s*mix|non[\s-]?stop|megamix|pot[\s-]?pourri|playlist|compilation|colet[aâ]nea|compilado|viejitas|relaxation|relaxing|study\s*music|sleep\s*music|background\s*music|full\s*album|[aá]lbum\s*completo|setlist|dj\s*set|1\s*h(?:ora|our)?|2\s*h(?:oras|ours)?|3\s*h(?:oras|ours)?|horas?|hours?|24\/7|podcast|entrevista|interview|react(?:ion|ing)?|rea[cç][aã]o|review|cr[ií]tica|making\s*of|behind\s*the\s*scenes|bastidores|teaser|trailer|shorts?|#shorts?|show\s*completo|top\s*\d+|as\s*\d+\s*melhores|grandes\s*[eé]xitos|best\s*of\s*\d{4})\b/i.test(
+    /\b(mix\s*musica|musica\s*mix|chill\s+lofi|lofi\s+mix|lo-fi\s+mix|chillhop|lofi\s+rain|lofi\s+beats|non[\s-]?stop|megamix|pot[\s-]?pourri|playlist|compilation|colet[aâ]nea|compilado|viejitas|relaxation|relaxing|study\s*music|sleep\s*music|background\s*music|full\s*album|[aá]lbum\s*completo|setlist|dj\s*set|\d+\s*h(?:r|rs|ora|oras|our|ours)?\b|24\/7|podcast|entrevista|interview|react(?:ion|ing)?|rea[cç][aã]o|review|cr[ií]tica|making\s*of|behind\s*the\s*scenes|bastidores|teaser|trailer|shorts?|#shorts?|show\s*completo|top\s*\d+|as\s*\d+\s*melhores|grandes\s*[eé]xitos|best\s*of\s*\d{4})\b/i.test(
       titleLower
     )
   ) {
     return false;
   }
   if (
-    /\b(quiet\s*relaxation|relaxation|relaxing\s*music|music\s*mix|hits\s*mix|best\s*songs|nonstop|compilation|viejitas|study\s*beats|sleep\s*music)\b/i.test(
+    /\b(quiet\s*relaxation|relaxation|relaxing\s*music|music\s*mix|hits\s*mix|best\s*songs|nonstop|compilation|viejitas|study\s*beats|sleep\s*music|japanese\s*town)\b/i.test(
       channelLower
     )
   ) {
